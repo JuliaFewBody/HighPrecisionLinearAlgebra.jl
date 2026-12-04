@@ -80,7 +80,7 @@ julia --project=. --startup-file=no -e "using Pkg; Pkg.test()"
 ## Code layout
 
 The source is split into layers. Each file uses only names defined in itself or in files included before it
-(the include order in `src/HighPrecisionLinearAlgebra.jl`), so any part can be read, replaced or tuned together with
+(the include order in `src/HighPrecisionLinearAlgebra.jl`; checked by the test "source layers"), so any part can be read, replaced or tuned together with
 the layers below it only.
 
 | Layer | Files | Contents |
