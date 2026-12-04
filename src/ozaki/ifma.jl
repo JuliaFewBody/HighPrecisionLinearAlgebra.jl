@@ -22,6 +22,33 @@ const _NT8 = NTuple{8,VecElement{UInt64}}
 
 const _V0 = ntuple(_ -> VecElement(UInt64(0)), Val(8))
 
+const _M52 = (UInt64(1) << 52) - 1
+
+@inline _vadd(a::_NT8, b::_NT8) = Base.llvmcall("%3 = add <8 x i64> %0, %1\nret <8 x i64> %3", _NT8, Tuple{_NT8,_NT8}, a, b)
+
+@inline _vsub(a::_NT8, b::_NT8) = Base.llvmcall("%3 = sub <8 x i64> %0, %1\nret <8 x i64> %3", _NT8, Tuple{_NT8,_NT8}, a, b)
+
+@inline _vand(a::_NT8, b::_NT8) = Base.llvmcall("%3 = and <8 x i64> %0, %1\nret <8 x i64> %3", _NT8, Tuple{_NT8,_NT8}, a, b)
+
+@inline _vshr(a::_NT8, b::_NT8) = Base.llvmcall("%3 = lshr <8 x i64> %0, %1\nret <8 x i64> %3", _NT8, Tuple{_NT8,_NT8}, a, b)
+
+@inline _vshl(a::_NT8, b::_NT8) = Base.llvmcall("%3 = shl <8 x i64> %0, %1\nret <8 x i64> %3", _NT8, Tuple{_NT8,_NT8}, a, b)
+
+@inline _vumin(a::_NT8, b::_NT8) = ccall("llvm.umin.v8i64", llvmcall, _NT8, (_NT8, _NT8), a, b)
+
+"(lo + hi·2^52)·2^{−52} mod p in each lane (lo, hi < 2^63; Montgomery reduction with R = 2^52, then nsub conditional subtractions)."
+@inline function _vredc52(lo::_NT8, hi::_NT8, p::_NT8, ninv::_NT8, nsub::Int)
+    m52 = _vb(_M52); s52 = _vb(UInt64(52))
+    l0 = _vand(lo, m52)
+    q = _mlo(_V0, l0, ninv)                                  # low 52 bits of l0·(−p⁻¹)
+    qpl = _mlo(_V0, q, p); qph = _mhi(_V0, q, p)
+    t = _vadd(_vadd(hi, _vshr(lo, s52)), _vadd(_vshr(_vadd(l0, qpl), s52), qph))
+    for j in nsub-1:-1:0                                     # t < 2^nsub·p
+        t = _vumin(t, _vsub(t, _vshl(p, _vb(UInt64(j)))))
+    end
+    t
+end
+
 const _HAS_IFMA = Ref{Union{Nothing,Bool}}(nothing)
 
 """
@@ -101,6 +128,13 @@ struct _IfmaParams
     n2::Vector{UInt64}         # 2^64 mod p
     C::Matrix{Float64}         # C[k, :]: digit k of P/p_m (m = 1..nm), of (P/p_m)·2^26 (nm+m), and of P (2nm+1)
     nq::Int
+    # vectorized residues (8 primes per AVX-512 register, nm padded to nmv with copies of the last prime)
+    nmv::Int
+    pv::Vector{UInt64}         # p (padded)
+    ninv52::Vector{UInt64}     # −p⁻¹ mod 2^52
+    w52::Matrix{UInt64}        # w52[m, l] = 2^{52l} mod p = 2^{52(l−1)}·2^52 mod p (Montgomery form with R = 2^52)
+    nsub::Int                  # conditional subtractions of 2^j·p (j = nsub−1..0) after the reduction
+    w2::Matrix{UInt64}         # w2[m, s+1] = 2^s·2^52 mod p (s = 0..B+52; MultiFloat inputs)
 end
 
 function _IfmaParams(bits::Int, K::Int)
@@ -128,8 +162,12 @@ function _IfmaParams(bits::Int, K::Int)
     n52 = cld(B, 52)
     pw52 = [_mont(BigInt(2)^(52 * (l - 1)), p) for l in 1:n52, p in ps]
     pw2 = [_mont(BigInt(2)^s, p) for s in 0:B, p in ps]
+    nmv = 8cld(nm, 8); pv = [ps; fill(ps[end], nmv - nm)]
+    w52 = [UInt64(mod(BigInt(2)^(52l), p)) for p in pv, l in 1:n52]
     _IfmaParams(B, nin, ps, _mont_ninv.(ps), 1 ./ Float64.(ps), pwm, n52, pw52, pw2, c1, c2,
-                [_mont(BigInt(1) << 52, p) for p in ps], [_mont(1, p) for p in ps], C, nq)
+                [_mont(BigInt(1) << 52, p) for p in ps], [_mont(1, p) for p in ps], C, nq,
+                nmv, pv, _mont_ninv.(pv) .& _M52, w52, ceil(Int, log2(n52 + 2)),
+                [UInt64(mod(BigInt(2)^(s + 52), p)) for p in pv, s in 0:B+52])
 end
 
 const _IFP_CACHE = Dict{Tuple{Int,Int},_IfmaParams}()
@@ -205,18 +243,31 @@ end
 
 "Residues in [0, p) of the elements in rows lo+ii−1 (ii ∈ rows) and columns P, scaled by e[ii], into bk.LT (crt_left.jl)."
 function _ifma_res_rows!(bk, A, lo, P::UnitRange{Int}, e, cp::_IfmaParams, rows, lm::Vector{UInt64})
-    nm = length(cp.p); B = cp.B; n52 = cp.n52
-    @inbounds for ii in rows
+    nm = length(cp.p); B = cp.B; n52 = cp.n52; nmv = cp.nmv; nsub = cp.nsub
+    pv = cp.pv; nv = cp.ninv52; w52 = cp.w52
+    GC.@preserve pv nv w52 @inbounds for ii in rows
         i = lo + ii - 1; ei = e[ii]; L = bk.LT[(i - 1) >> 4 + 1]; r16 = (i - 1) & 15 + 1
+        ldl = 16 * size(L, 2)                                   # stride of m in L
         for pk in P
             sg = _limbs52!(lm, _el(A, i, pk), B, ei, n52)
-            for m in 1:nm
-                a = UInt128(0)                                   # < n52·2^105 < p·2^64
+            for q in 1:n52-1                                    # limb 1 may be 2^52 after rounding: carry
+                lm[q] > _M52 || break
+                lm[q] -= UInt64(1) << 52; lm[q+1] += 1
+            end
+            for g in 0:8:nmv-1
+                l = _V0; h = _V0
                 for q in 1:n52
-                    a += UInt128(lm[q]) * cp.pw52[q, m]
+                    b = _vb(lm[q]); w = _vld(pointer(w52, g + 1 + nmv * (q - 1)))
+                    l = _mlo(l, b, w); h = _mhi(h, b, w)
                 end
-                r = _redc(a, cp.p[m], cp.ninv[m])
-                L[r16, pk, m] = (sg < 0 && r != 0) ? cp.p[m] - r : r
+                p = _vld(pointer(pv, g + 1))
+                t = _vredc52(l, h, p, _vld(pointer(nv, g + 1)), nsub)
+                if sg < 0                                       # p − t, and 0 for t = 0
+                    u = _vsub(p, t); t = _vumin(u, _vsub(u, p))
+                end
+                for j in 1:min(8, nm - g)
+                    L[r16 + 16 * (pk - 1) + ldl * (g + j - 1)] = t[j].value
+                end
             end
         end
     end
@@ -228,21 +279,37 @@ MultiFloat rows: each limb y is rounded to an integer t = round(y·2^{B−e}) on
 m < 2^53, and t mod p = REDC(m · (2^s·2^64 mod p)); the residues of the limbs are added modulo p.
 """
 function _ifma_res_rows!(bk, A::AbstractMatrix{<:MultiFloat}, lo, P::UnitRange{Int}, e, cp::_IfmaParams, rows, lm::Vector{UInt64})
-    nm = length(cp.p); B = cp.B
-    @inbounds for ii in rows
+    nm = length(cp.p); B = cp.B; nmv = cp.nmv; pv = cp.pv; nv = cp.ninv52; w2 = cp.w2
+    GC.@preserve pv nv w2 @inbounds for ii in rows
         i = lo + ii - 1; ei = e[ii]; L = bk.LT[(i - 1) >> 4 + 1]; r16 = (i - 1) & 15 + 1
+        ldl = 16 * size(L, 2)
         for pk in P
-            for m in 1:nm; L[r16, pk, m] = 0; end
-            for y0 in A[i, pk]._limbs
+            x = A[i, pk]._limbs; nl = 0
+            for y0 in x                                          # t = ±mt·2^sh per limb (mt < 2^53)
                 t = round(ldexp(y0, B - ei))
                 (iszero(t) || !isfinite(t)) && continue
-                a = abs(t); s = max(exponent(a) - 52, 0)
-                mt = unsafe_trunc(UInt64, ldexp(a, -s))
-                for m in 1:nm
-                    p = cp.p[m]
-                    r = _redc(UInt128(mt) * cp.pw2[s+1, m], p, cp.ninv[m])
-                    v = L[r16, pk, m]
-                    L[r16, pk, m] = t < 0 ? (v >= r ? v - r : v + (p - r)) : (v >= p - r ? v - (p - r) : v + r)
+                a = abs(t); sh = max(exponent(a) - 52, 0); nl += 1
+                lm[3nl-2] = unsafe_trunc(UInt64, ldexp(a, -sh)); lm[3nl-1] = sh; lm[3nl] = t > 0
+            end
+            for g in 0:8:nmv-1
+                p = _vld(pointer(pv, g + 1)); nvg = _vld(pointer(nv, g + 1)); acc = _V0
+                for k in 1:nl
+                    mt = lm[3k-2]; sh = Int(lm[3k-1])
+                    b0 = _vb(mt & _M52); w = _vld(pointer(w2, g + 1 + nmv * sh))
+                    l = _mlo(_V0, b0, w); h = _mhi(_V0, b0, w)
+                    if mt > _M52                                 # bit 52: weight 2^{sh+52}
+                        b1 = _vb(mt >> 52); w = _vld(pointer(w2, g + 1 + nmv * (sh + 52)))
+                        l = _mlo(l, b1, w); h = _mhi(h, b1, w)
+                    end
+                    r = _vredc52(l, h, p, nvg, 2)                # (mt·2^sh) mod p
+                    if lm[3k] == 1
+                        u = _vadd(acc, r); acc = _vumin(u, _vsub(u, p))
+                    else
+                        u = _vsub(acc, r); acc = _vumin(u, _vadd(u, p))
+                    end
+                end
+                for j in 1:min(8, nm - g)
+                    L[r16 + 16 * (pk - 1) + ldl * (g + j - 1)] = acc[j].value
                 end
             end
         end
@@ -254,7 +321,7 @@ function _ifma_res!(bk, A, lo, P, e, cp::_IfmaParams)
     Mr = size(A, 1) - lo + 1
     n = min(Threads.nthreads(), Mr)
     @sync for rows in Iterators.partition(1:Mr, cld(Mr, n))
-        Threads.@spawn _ifma_res_rows!(bk, A, lo, P, e, cp, rows, zeros(UInt64, cp.n52))
+        Threads.@spawn _ifma_res_rows!(bk, A, lo, P, e, cp, rows, zeros(UInt64, max(cp.n52, 3 * 16)))
     end
     nothing
 end

@@ -79,7 +79,7 @@ function chol_lower_crt_left!(A::AbstractMatrix{T}; nb::Int=256, leaf::Int=16, o
                             end
                         end
                     end
-                    _timed(() -> _chol_panel!(A, s1, s2, M; leaf=sw), times, :panel) || return false
+                    _timed(() -> _chol_subpanel!(A, s1, s2, M, eL, sw), times, :panel) || return false
                     s2 < M && _timed(times, :residues) do
                         _gres!(view(Fp, jA:jB, jB+1:Mr, :), view(eL, s2+1:M), (i, k) -> _el(A, s2 + i, s1 + k - 1),
                                1:M-s2, s2 - s1 + 1, bk.cp, bk.rts; fixed=true)
@@ -373,9 +373,169 @@ function _chol_left_ifma!(A, eL, bk::_LeftIfma, nb; sw::Int=8, done::Int=0, time
                     end
                 end
             end
-            _timed(() -> _chol_panel!(A, s1, s2, M; leaf=sw), times, :panel) || return false
+            _timed(() -> _chol_subpanel!(A, s1, s2, M, eL, sw), times, :panel) || return false
             s2 < M && _timed(times, :residues) do; _ifma_res!(bk, A, s2 + 1, s1:s2, view(eL, s2+1:M), bk.cp); end
         end
     end
     true
+end
+
+# --- sub-panels: diagonal block in extended precision, the rows below in fixed point (BigFloat) ---
+"""
+Factor the sub-panel s1:s2: the diagonal block with MPFR operations (`_chol_panel!`), then rows s2+1:M. For BigFloat
+the rows are computed in fixed point: row i is held as integers X = round(x·2^{F−e[i]}) (|L[i,p]| < 2^{e[i]}), the
+sums A[i,c]·2^{2F−e[i]−e[c]} − Σ_{p<c} X_p·round(L[c,p]·2^{F−e[c]}) are exact (GMP mpn), the division by L[c,c] is a
+product with its reciprocal, and each L[i,c] is rounded to the precision of A once. F ≥ prec + 62, so the error is
+far below the rounding of the residues to B bits relative to the same row scale.
+"""
+function _chol_subpanel!(A::AbstractMatrix{T}, s1, s2, M, eL, sw) where {T}
+    (T === BigFloat && _FIXED_ROWS[]) || return _chol_panel!(A, s1, s2, M; leaf=sw)
+    _chol_panel!(A, s1, s2, s2; leaf=sw) || return false
+    s2 < M || return true
+    fc = _FixConsts(A, s1, s2, eL)
+    if fc === nothing                                         # extreme scales: extended precision as before
+        _par_rows(rows -> _panel_rows!(A, rows, s1, s2), s2+1:M, (s2 - s1 + 1)^2)
+    else
+        _par_rows(rows -> _subpanel_rows_fixed!(A, rows, s1, s2, eL, fc), s2+1:M, (s2 - s1 + 1)^2)
+    end
+    true
+end
+
+const _libgmp = Base.GMP.libgmp
+
+const _FIXED_ROWS = Ref(true)    # false: the rows of a sub-panel in extended precision (for comparison)
+
+@inline _mpn_mul_n!(r, a, b, n) = ccall((:__gmpn_mul_n, _libgmp), Cvoid, (Ptr{UInt64}, Ptr{UInt64}, Ptr{UInt64}, Clong), r, a, b, n)
+
+@inline _mpn_mul!(r, a, an, b, bn) = ccall((:__gmpn_mul, _libgmp), UInt64, (Ptr{UInt64}, Ptr{UInt64}, Clong, Ptr{UInt64}, Clong), r, a, an, b, bn)
+
+@inline _mpn_add_n!(r, a, b, n) = ccall((:__gmpn_add_n, _libgmp), UInt64, (Ptr{UInt64}, Ptr{UInt64}, Ptr{UInt64}, Clong), r, a, b, n)
+
+@inline _mpn_sub_n!(r, a, b, n) = ccall((:__gmpn_sub_n, _libgmp), UInt64, (Ptr{UInt64}, Ptr{UInt64}, Ptr{UInt64}, Clong), r, a, b, n)
+
+"Two's complement negation of the n limbs at d."
+@inline function _limbs_neg!(d::Ptr{UInt64}, n::Int)
+    c = true
+    for q in 1:n
+        v = ~unsafe_load(d, q)
+        c && (v += 1; c = v == 0)
+        unsafe_store!(d, v, q)
+    end
+end
+
+"""
+round(|x|·2^s) into the nd limbs at dst. Return the sign of x (0 for zero), or 2 if the result needs more than
+64nd − 2 bits.
+"""
+@inline function _fix_read!(dst::Ptr{UInt64}, nd::Int, x, s::Int)
+    GC.@preserve x begin
+        prec, sg, ex, d = _mpfr_parts(x)
+        for q in 1:nd; unsafe_store!(dst, UInt64(0), q); end
+        ex < -(Int64(1) << 40) && return 0
+        ex + s > 64nd - 2 && return 2
+        nl = cld(prec, 64); r = 64nl - (ex + s)                # |x|·2^s = mantissa·2^{−r}
+        for q in 1:nd
+            pos = 64(q - 1) + r
+            v = pos >= 0 ? _getbits(d, nl, pos, 64) : pos > -64 ? _getbits(d, nl, 0, 64 + pos) << (-pos) : UInt64(0)
+            unsafe_store!(dst, v, q)
+        end
+        if r >= 1 && r <= 64nl && _getbits(d, nl, r - 1, 1) == 1    # round half up
+            for q in 1:nd
+                v = unsafe_load(dst, q) + 1; unsafe_store!(dst, v, q); v == 0 || break
+            end
+        end
+        sg < 0 ? -1 : 1
+    end
+end
+
+"round(P·2^{−sh}) (P: np limbs) into the n limbs at dst; 0 if it is zero, 2 if it needs more than 64n − 2 bits, else 1."
+@inline function _fix_extract!(dst::Ptr{UInt64}, n::Int, P::Ptr{UInt64}, np::Int, sh::Int)
+    t = np
+    while t >= 1 && unsafe_load(P, t) == 0; t -= 1; end
+    t == 0 && (for q in 1:n; unsafe_store!(dst, UInt64(0), q); end; return 0)
+    64t - leading_zeros(unsafe_load(P, t)) - sh > 64n - 2 && return 2
+    for q in 1:n
+        unsafe_store!(dst, _getbits(P, np, sh + 64(q - 1), 64), q)
+    end
+    if sh >= 1 && _getbits(P, np, sh - 1, 1) == 1
+        for q in 1:n
+            v = unsafe_load(dst, q) + 1; unsafe_store!(dst, v, q); v == 0 || break
+        end
+    end
+    1
+end
+
+"Integers of the diagonal block of a sub-panel: L[c,p]·2^{F−e[c]} (p < c) and 2^Q/L[c,c] with the shifts."
+struct _FixConsts
+    n::Int; F::Int
+    Lt::Array{UInt64,3}; Ls::Matrix{Int}                    # Lt[:, p, c], Ls[c, p]: magnitude limbs and sign
+    R::Matrix{UInt64}; sh::Vector{Int}                      # X_c = round(S·R[:, c]·2^{−sh[c]})
+end
+
+function _FixConsts(A, s1, s2, eL)
+    w = s2 - s1 + 1; prec = _prec(A)
+    n = cld(prec + 66, 64); F = 64n - 2; nr = n + 1
+    Lt = zeros(UInt64, n, w, w); Ls = zeros(Int, w, w); R = zeros(UInt64, nr, w); sh = zeros(Int, w)
+    t = BigFloat(; precision=64nr); one_ = BigFloat(1; precision=64)
+    GC.@preserve Lt R t one_ begin
+        for c in 1:w
+            ec = eL[s1+c-1]
+            for p in 1:c-1
+                Ls[c, p] = _fix_read!(pointer(Lt, 1 + n * ((p - 1) + w * (c - 1))), n, _el(A, s1 + c - 1, s1 + p - 1), F - ec)
+                Ls[c, p] == 2 && return nothing
+            end
+            lcc = _el(A, s1 + c - 1, s1 + c - 1); k = _mpfr_exp(lcc)
+            mpfr_div!(t, one_, lcc)                             # 1/L[c,c] ∈ (2^{−k}, 2^{1−k}]
+            Q = 64nr - 4 + k                                   # 2^Q/L[c,c] < 2^{64nr−3}
+            _fix_read!(pointer(R, 1 + nr * (c - 1)), nr, t, Q) == 1 || return nothing
+            sh[c] = Q + F - ec
+            sh[c] >= 1 || return nothing
+        end
+    end
+    _FixConsts(n, F, Lt, Ls, R, sh)
+end
+
+function _subpanel_rows_fixed!(A::AbstractMatrix{BigFloat}, rows, s1, s2, eL, fc::_FixConsts)
+    w = s2 - s1 + 1; n = fc.n; F = fc.F; na = 2n + 1; nr = n + 1
+    X = zeros(UInt64, n, w); Xs = zeros(Int, w); acc = zeros(UInt64, na); prod = zeros(UInt64, na)
+    P = zeros(UInt64, na + nr); t = BigFloat(; precision=64n)
+    Lt = fc.Lt; R = fc.R
+    GC.@preserve X acc prod P t Lt R begin
+        pX = pointer(X); pacc = pointer(acc); pprod = pointer(prod); pP = pointer(P)
+        @inbounds for i in rows
+            ei = eL[i]; ok = true
+            for c in 1:w
+                ec = eL[s1+c-1]
+                sA = _fix_read!(pacc, na, _el(A, i, s1 + c - 1), 2F - ei - ec)
+                sA == 2 && (ok = false; break)
+                sA < 0 && _limbs_neg!(pacc, na)
+                for p in 1:c-1
+                    sp = Xs[p] * fc.Ls[c, p]
+                    sp == 0 && continue
+                    _mpn_mul_n!(pprod, pX + 8n * (p - 1), pointer(Lt, 1 + n * ((p - 1) + w * (c - 1))), n)
+                    sp > 0 ? _mpn_sub_n!(pacc, pacc, pprod, na) : _mpn_add_n!(pacc, pacc, pprod, na)
+                end
+                neg = acc[na] >> 63 == 1
+                neg && _limbs_neg!(pacc, na)
+                _mpn_mul!(pP, pacc, na, pointer(R, 1 + nr * (c - 1)), nr)
+                r = _fix_extract!(pX + 8n * (c - 1), n, pP, na + nr, fc.sh[c])
+                r == 2 && (ok = false; break)
+                Xs[c] = r == 0 ? 0 : neg ? -1 : 1
+            end
+            if !ok                                              # out of range: extended precision for this row
+                _panel_rows!(A, i:i, s1, s2); continue
+            end
+            for c in 1:w
+                x = _el(A, i, s1 + c - 1)
+                if Xs[c] == 0
+                    mpfr_set!(x, zero(BigFloat))
+                else
+                    nn = n; while X[nn, c] == 0; nn -= 1; end
+                    _set_words!(t, pX + 8n * (c - 1), nn, Xs[c] < 0, ei - F)
+                    mpfr_set!(x, t)
+                end
+            end
+        end
+    end
+    nothing
 end

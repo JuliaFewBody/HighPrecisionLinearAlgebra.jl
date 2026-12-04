@@ -1,10 +1,11 @@
 # Cholesky timings: julia -t 8 --project=. benchmark/cholesky.jl M[,M2,…] TYPE METHOD...
-#   TYPE   = bf256 | bf320 (BigFloat, 256 or 320 bits) | x4 (Float64x4)
+#   TYPE   = bfN (BigFloat with N bits, e.g. bf320) | x4 (Float64x4)
 #   METHOD = stdlib (LinearAlgebra.cholesky!, generic, one thread) | elementwise (chol_lower!, unblocked, threaded)
 #            | right (chol_lower_ozaki!) | left (chol_lower_crt_left!, IFMA if available)
 #            | left_dgemm (chol_lower_crt_left!(A; ifma=false))
 # Prints one line per method: M, type, method, threads, seconds (best of REPS runs) and, for the left-looking
-# methods, the seconds per phase (`times` keyword). The matrix is S = XᵀX/M + I with random X.
+# methods, the seconds per phase (`times` keyword). The matrix is S = 2I + R with R symmetric, uniform in (−1, 1)/M
+# (positive definite since every row of R sums to less than 1 in absolute value; built in O(M²) time).
 using HighPrecisionLinearAlgebra, MultiFloats, LinearAlgebra, Printf
 
 Ms = parse.(Int, split(ARGS[1], ",")); typ = ARGS[2]; methods = ARGS[3:end]
@@ -14,8 +15,12 @@ run(m, A; times=nothing) = m == "stdlib" ? issuccess(cholesky!(Hermitian(A, :L))
                            m == "left" ? chol_lower_crt_left!(A; times) : m == "left_dgemm" ? chol_lower_crt_left!(A; ifma=false, times) :
                            error("method $m")
 for M in Ms
-    X = U.(randn(M, M))
-    S = fresh(mul_ozaki(Matrix(transpose(X)), X) ./ M + I)
+    S = Matrix{U}(undef, M, M)
+    Threads.@threads for j in 1:M
+        for i in j:M
+            v = i == j ? U(2) : U(2rand(BigFloat) - 1) / M; S[i, j] = v; i == j || (S[j, i] = U(v))   # full precision
+        end
+    end
     for m in methods
         run(m, fresh(S[1:min(M, 300), 1:min(M, 300)]))                 # compile
         best = Inf; ph = nothing

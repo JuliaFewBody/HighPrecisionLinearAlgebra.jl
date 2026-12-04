@@ -72,7 +72,7 @@ function main()
             bk = (LT = [zeros(UInt64, 16, 16t, ni) for t in 1:4],)  # residue tiles of rows 1:64
             L = U === BigFloat ? [rand(BigFloat) for _ in 1:64, _ in 1:64] : [Float64x4(rand(BigFloat)) for _ in 1:64, _ in 1:64]
             line("$name: residues, IFMA path ($ni primes), per element",
-                 timeit(() -> HP._ifma_res_rows!(bk, L, 49, 1:16, fill(1, 16), ip, 1:16, zeros(UInt64, ip.n52)), 16 * 16; reps=200))
+                 timeit(() -> HP._ifma_res_rows!(bk, L, 49, 1:16, fill(1, 16), ip, 1:16, zeros(UInt64, max(ip.n52, 48))), 16 * 16; reps=200))
         end
     end
 end
