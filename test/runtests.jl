@@ -488,6 +488,24 @@ end
     @test !has_ifma() || !chol_lower_crt_left!(fresh(H2); nb=64, ifma=true)
 end
 
+@testset "left-looking residue Cholesky: restart (done)" begin
+    setprecision(BigFloat, 320) do
+        M = 260; m = 150                                   # m is not a multiple of 16 or of nb
+        for U in (BigFloat, Float64x4), ifma in (has_ifma() ? (false, true) : (false,))
+            X = U.(randn(M, M)) ./ M; A = fresh(X'X + I); tol = U === BigFloat ? 1e-94 : 1e-60
+            L0 = fresh(A); @test chol_lower_crt_left!(L0; nb=64, ifma)
+            Lm = fresh(A[1:m, 1:m]); @test chol_lower_crt_left!(Lm; nb=64, ifma)
+            B = fresh(A); copy_leading!(B, Lm); @test chol_lower_crt_left!(B; done=m, nb=64, ifma)
+            @test all(B[i, j] == Lm[i, j] for j in 1:m for i in j:m)
+            @test maximum(Float64(abs(B[i, j] - L0[i, j]) / sqrt(A[i, i] * A[j, j])) for j in 1:M for i in j:M) <= tol
+            U === BigFloat || continue
+            P = SymPacked(A); Pm = SymPacked(A[1:m, 1:m]); @test chol_lower_crt_left!(Pm; nb=64, ifma)
+            copy_leading!(P, Pm); @test chol_lower_crt_left!(P; done=m, nb=64, ifma)
+            @test maximum(Float64(abs(P[i, j] - L0[i, j])) for j in 1:M for i in j:M) <= tol
+        end
+    end
+end
+
 @testset "inverse" begin
     for (U, n, tol) in ((BigFloat, 80, 1e-85), (Float64x4, 80, 1e-55))
         U === BigFloat && setprecision(BigFloat, 320)
