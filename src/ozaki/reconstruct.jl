@@ -1,0 +1,149 @@
+# Ozaki scheme with residues, part 3: reconstruction. From the residues of Z modulo each prime: z_m and q, the
+# 16-bit digit sums Σ z_m c_m − qP (exact in Float64, one small dgemm per 64 elements), carries, and one rounding
+# into the target element (BigFloat: mpfr_set_z_2exp; MultiFloat: limbs).
+
+"Per-thread scratch for reconstruction."
+struct _CrtTmp
+    zb::Matrix{Float64}      # residues of a row block (and −q in column nm+1)
+    acc::Matrix{Float64}     # 16-bit digit sums (zb · Cᵀ)
+    s::Vector{Float64}
+    big::BigInt
+    t::BigFloat
+end
+
+function _CrtTmp(cp::_CrtParams, prec::Int)
+    nm = length(cp.p); nl = cld(cp.nq, 4)
+    _CrtTmp(zeros(_CRT_RB, nm + 1), zeros(_CRT_RB, cp.nq), zeros(_CRT_RB), Base.GMP.MPZ.realloc2(64nl), BigFloat(; precision=prec + 64))
+end
+
+"""
+A[r0 + i, c] −= Z_i · 2^{e[i]+fj−2B} for i = 1..nr, where Z[i, :] holds the residues of Z_i (multiples of p allowed).
+z_m and q first, then the 16-bit digit sums Σ z_m c_m − qP (exact, |·| < 2^46) for all nr rows in one dgemm.
+"""
+function _crt_sub_block!(A, r0, c, nr, e, fj, cp::_CrtParams, tmp::_CrtTmp, Z=tmp.zb)
+    fj == typemin(Int) && return nothing
+    nm = length(cp.p); nq = cp.nq; zb = tmp.zb; acc = tmp.acc
+    s = tmp.s; fill!(s, 0.0)
+    @inbounds for m in 1:nm
+        pm = cp.p[m]; pi = cp.pinv[m]; fm = cp.f[m]
+        @simd for i in 1:nr
+            zm = _umod(Z[i, m], pm, pi)
+            zb[i, m] = zm; s[i] = muladd(zm, fm, s[i])
+        end
+    end
+    @inbounds for i in 1:nr; zb[i, nm+1] = -round(s[i]); end
+    BLAS.gemm!('N', 'T', 1.0, view(zb, 1:nr, :), cp.C, 0.0, view(acc, 1:nr, :))
+    _crt_store!(A, r0, c, nr, e, fj, cp, tmp, _crt_digits!(acc, s, nr, nq)...)
+    nothing
+end
+
+"""
+Carry the digit sums acc[i, k] (exact integers, |·| < 2^47) of rows i = 1..nr into 16-bit digits and pack them four to a
+64-bit word. Return (ai, cyv, nl, top): word l of row i in ai[i, l] (two's complement), the final carry (0 or −1) in
+cyv[i], nl words, and `top` digits in the last word. ai and cyv reuse the storage of acc and s.
+"""
+function _crt_digits!(acc::Matrix{Float64}, s::Vector{Float64}, nr::Int, nq::Int)
+    nl = cld(nq, 4); top = nq - 4(nl - 1)
+    # normalize to [0, 2^16) with carries, vectorized across rows (|Z| < P/2, so the final carry is 0 or −1)
+    ai = reinterpret(Int64, acc); cyv = reinterpret(Int64, s)
+    @inbounds begin
+        @simd for i in 1:nr; cyv[i] = 0; end
+        for k in 1:nq
+            @simd for i in 1:nr
+                v = unsafe_trunc(Int64, acc[i, k]) + cyv[i]
+                ai[i, k] = v & 0xffff; cyv[i] = v >> 16
+            end
+        end
+    end
+    @inbounds for l in 1:nl                                         # pack 4 digits per 64-bit word (word l in column l)
+        k = 4(l - 1)
+        if k + 4 <= nq
+            @simd for i in 1:nr; ai[i, l] = ai[i, k+1] | (ai[i, k+2] << 16) | (ai[i, k+3] << 32) | (ai[i, k+4] << 48); end
+        else
+            for i in 1:nr
+                w = ai[i, k+1]
+                for q in 1:nq-k-1; w |= ai[i, k+q+1] << (16q); end
+                ai[i, l] = w
+            end
+        end
+    end
+    (ai, cyv, nl, top)
+end
+
+"Two's complement words of row i → magnitude in d[1:nl]; return (number of words, negative?) (0 words if zero)."
+@inline function _crt_words!(d, ai, cyv, i, nl, top)
+    nz = UInt64(0)
+    @inbounds for l in 1:nl; w = reinterpret(UInt64, ai[i, l]); unsafe_store!(d, w, l); nz |= w; end
+    neg = @inbounds cyv[i] < 0
+    if neg
+        top < 4 && unsafe_store!(d, unsafe_load(d, nl) | ~((UInt64(1) << (16top)) - 1), nl)
+        cy = UInt64(1)
+        for l in 1:nl
+            x = ~unsafe_load(d, l) + cy
+            cy = (cy == 1 && x == 0) ? UInt64(1) : UInt64(0)
+            unsafe_store!(d, x, l)
+        end
+    elseif nz == 0
+        return 0, false
+    end
+    n = nl
+    while n > 0 && unsafe_load(d, n) == 0; n -= 1; end
+    n, neg
+end
+
+# MultiFloat: the integer from its top 53-bit fields (exact Float64 each, disjoint bits, truncated below
+# nbits + 12 bits). The fields are already a non-overlapping expansion: the lowest ones are summed into the last limb
+# and one renormalization gives the MultiFloat.
+_nfields(::Type{MultiFloat{Float64,N}}) where {N} = cld(53N + 12, 53)
+
+@inline function _crt_field(d, n, tb, f, sc)
+    pos = tb - 53f
+    pos <= -53 && return 0.0
+    ldexp(Float64(pos >= 0 ? _getbits(d, n, pos, 53) : _getbits(d, n, 0, 53 + pos)), max(pos, 0) + sc)
+end
+
+function _crt_store!(A::AbstractMatrix{MultiFloat{Float64,N}}, r0, c, nr, e, fj, cp::_CrtParams, tmp::_CrtTmp, ai, cyv, nl, top) where {N}
+    T = MultiFloat{Float64,N}; d = tmp.big.d
+    @inbounds for i in 1:nr
+        e[i] == typemin(Int) && continue
+        n, neg = _crt_words!(d, ai, cyv, i, nl, top)
+        n == 0 && continue
+        sc = e[i] + fj - 2cp.B; tb = 64n - leading_zeros(unsafe_load(d, n))
+        fs = ntuple(f -> _crt_field(d, n, tb, f, sc), Val(_nfields(T)))
+        v = T(MultiFloats.renormalize(ntuple(l -> l < N ? fs[l] : +(fs[N:end]...), Val(N))))
+        A[r0 + i, c] = neg ? A[r0 + i, c] + v : A[r0 + i, c] - v
+    end
+    nothing
+end
+
+function _crt_store!(A, r0, c, nr, e, fj, cp, tmp, ai, cyv, nl, top)   # cp has B; tmp has big and t
+    big = tmp.big; d = big.d; t = tmp.t
+    @inbounds for i in 1:nr
+        e[i] == typemin(Int) && continue
+        n, neg = _crt_words!(d, ai, cyv, i, nl, top)
+        n == 0 && continue
+        big.size = neg ? -Cint(n) : Cint(n)
+        ccall((:mpfr_set_z_2exp, :libmpfr), Int32, (Ref{BigFloat}, Ref{BigInt}, Clong, Int32), t, big, e[i] + fj - 2cp.B, _RNDN)
+        x = _el(A, r0 + i, c)
+        mpfr_sub!(x, x, t)
+    end
+    nothing
+end
+
+# Job q (1-based) is (column j, row block starting at i1): columns j0..j1 in order, each with blocks s, s+64, … (s = max(j, rl)).
+function _crt_recon_worker!(A, G, e, cp, tmp::_CrtTmp, next, j0, j1, Mr, c0, rl::Int=1, i0::Int=j0)
+    j = j0; base = 0; s = max(j, rl); nj = cld(Mr - s + 1, _CRT_RB)
+    while true
+        q0 = Threads.atomic_add!(next, _CRT_GRAB)
+        for q in q0:q0+_CRT_GRAB-1
+            while q > base + nj
+                base += nj; j += 1
+                j > j1 && return nothing
+                s = max(j, rl); nj = cld(Mr - s + 1, _CRT_RB)
+            end
+            i1 = s + _CRT_RB * (q - base - 1); i2 = min(i1 + _CRT_RB - 1, Mr); gj = j - j0 + 1
+            _crt_sub_block!(A, c0 + i1 - 1, c0 + j, i2 - i1 + 1, view(e, i1:i2), e[j], cp, tmp,
+                            view(G, i1 - i0 + 1:i2 - i0 + 1, gj, :))
+        end
+    end
+end

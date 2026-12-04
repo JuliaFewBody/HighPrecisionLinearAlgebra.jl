@@ -11,6 +11,7 @@ function _explicit_V(A::AbstractMatrix{T}) where {T}
     end
     V
 end
+
 function _explicit_V(A::AbstractMatrix{BigFloat})
     m, n = size(A); p = _prec(A)
     o = BigFloat(1; precision=p); z = BigFloat(0; precision=p)
@@ -20,12 +21,15 @@ function _explicit_V(A::AbstractMatrix{BigFloat})
     end
     V
 end
+
 _ptranspose(A::AbstractMatrix) = permutedims(A)            # elements are shared (read only)
+
 "Transpose of an upper triangular T (new matrix, zeros above the diagonal, elements shared)."
 function _triu_t(T::AbstractMatrix{E}) where {E}
     n = size(T, 1); z = E === BigFloat ? BigFloat(0; precision=_prec(T)) : zero(E)
     [i >= j ? T[j, i] : z for i in 1:n, j in 1:n]
 end
+
 _triu_copy(T::AbstractMatrix{E}) where {E} = (n = size(T, 1); z = E === BigFloat ? BigFloat(0; precision=_prec(T)) : zero(E); [i <= j ? T[i, j] : z for i in 1:n, j in 1:n])
 
 """
@@ -44,6 +48,7 @@ function _larfg!(x::AbstractVector{T}) where {T}
     x[1] = β
     τ
 end
+
 function _larfg!(x::AbstractVector{BigFloat})
     n = length(x); p = precision(x[1])
     n <= 1 && return BigFloat(0; precision=p)
@@ -57,13 +62,17 @@ function _larfg!(x::AbstractVector{BigFloat})
     mpfr_set!(x[1], β)
     τ
 end
+
 function _sumsq(x::AbstractVector{T}, r) where {T}
     s = zero(T); @inbounds for i in r; s += x[i] * x[i]; end; s
 end
+
 function _sumsq(x::AbstractVector{BigFloat}, r)
     s = BigFloat(0; precision=precision(x[1])); @inbounds for i in r; mpfr_fma!(s, x[i], x[i], s); end; s
 end
+
 _scale_range!(x::AbstractVector, r, s) = (@inbounds for i in r; x[i] *= s; end; nothing)
+
 _scale_range!(x::AbstractVector{BigFloat}, r, s::BigFloat) = (@inbounds for i in r; mpfr_mul!(x[i], x[i], s); end; nothing)
 
 """
@@ -99,9 +108,13 @@ function _geqrt3!(A::AbstractMatrix{E}, Tm::AbstractMatrix{E}) where {E}
     _gemm!(T12, Y, _triu_copy(view(Tm, n1+1:n, n1+1:n)); sub=true)
     nothing
 end
+
 _setel!(A::AbstractMatrix, i, j, x) = (A[i, j] = x; nothing)
+
 _setel!(A::AbstractMatrix{BigFloat}, i, j, x::BigFloat) = (A[i, j] = BigFloat(x; precision=precision(x)) + 0; nothing)
+
 _set_zero!(A::AbstractMatrix{T}) where {T} = (A .= zero(T); nothing)
+
 function _set_zero!(A::AbstractMatrix{BigFloat})
     p = isempty(A) ? precision(BigFloat) : _prec(A)
     @inbounds for j in axes(A, 2), i in axes(A, 1); A[i, j] = BigFloat(0; precision=p); end

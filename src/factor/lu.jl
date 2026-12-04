@@ -1,12 +1,16 @@
 const _TRSM_LEAF = Ref(32)
+
 # LU with partial pivoting and triangular solves. Columns are split recursively in half (Toledo), and the
 # trailing updates are matrix products (Ozaki scheme). Only leaves of width `leaf` stay in extended precision
 # (parallel over row blocks).
 
 "|x| > |y| (no allocation for BigFloat)."
 @inline _absgt(x, y) = abs(x) > abs(y)
+
 @inline _absgt(x::BigFloat, y::BigFloat) = ccall((:mpfr_cmpabs, :libmpfr), Int32, (Ref{BigFloat}, Ref{BigFloat}), x, y) > 0
+
 @inline _iszero_mp(x) = iszero(x)
+
 @inline _iszero_mp(x::BigFloat) = _sgn(x) == 0 && !isnan(x)
 
 # Divide column j below the diagonal by the pivot (rows `rows`)
@@ -14,10 +18,12 @@ function _lu_scale!(A::AbstractMatrix, rows, j)
     @inbounds d = inv(A[j, j])
     @inbounds for i in rows; A[i, j] *= d; end
 end
+
 function _lu_scale!(A::AbstractMatrix{BigFloat}, rows, j)
     @inbounds d = A[j, j]
     @inbounds for i in rows; x = A[i, j]; mpfr_div!(x, x, d); end
 end
+
 # A[rows, c] −= A[rows, j] A[j, c] for c ∈ cols
 function _lu_rank1!(A::AbstractMatrix, rows, j, cols)
     @inbounds for c in cols
@@ -25,6 +31,7 @@ function _lu_rank1!(A::AbstractMatrix, rows, j, cols)
         for i in rows; A[i, c] -= A[i, j] * a; end
     end
 end
+
 function _lu_rank1!(A::AbstractMatrix{BigFloat}, rows, j, cols)
     na = BigFloat(; precision=_prec(A))
     @inbounds for c in cols
@@ -137,6 +144,7 @@ function trsm_lower_unit!(B::AbstractMatrix{T}, L::AbstractMatrix{T}; leaf::Int=
     trsm_lower_unit!(B2, view(L, h+1:n, h+1:n); leaf)
     B
 end
+
 function _fwd_unit!(B::AbstractMatrix, L, cols)
     n = size(L, 1)
     @inbounds for j in cols, k in 1:n
@@ -144,6 +152,7 @@ function _fwd_unit!(B::AbstractMatrix, L, cols)
         for i in k+1:n; B[i, j] -= L[i, k] * b; end
     end
 end
+
 function _fwd_unit!(B::AbstractMatrix{BigFloat}, L::AbstractMatrix{BigFloat}, cols)
     n = size(L, 1); nb = BigFloat(; precision=_prec(B))
     @inbounds for j in cols, k in 1:n
@@ -172,6 +181,7 @@ function trsm_upper!(B::AbstractMatrix{T}, U::AbstractMatrix{T}; leaf::Int=_TRSM
     trsm_upper!(B1, view(U, 1:h, 1:h); leaf)
     B
 end
+
 function _bwd_upper!(B::AbstractMatrix, U, cols)
     n = size(U, 1)
     @inbounds for j in cols, k in n:-1:1
@@ -179,6 +189,7 @@ function _bwd_upper!(B::AbstractMatrix, U, cols)
         for i in 1:k-1; B[i, j] -= U[i, k] * b; end
     end
 end
+
 function _bwd_upper!(B::AbstractMatrix{BigFloat}, U::AbstractMatrix{BigFloat}, cols)
     n = size(U, 1); nb = BigFloat(; precision=_prec(B))
     @inbounds for j in cols, k in n:-1:1

@@ -5,7 +5,9 @@
 # the integer sums are exact and the result is rounded once.
 
 const _CRTP_CACHE = Dict{Tuple{Int,Int},_CrtParams}()
+
 const _CRTP_LOCK = ReentrantLock()
+
 "Residue-scheme constants, cached by (bits, K rounded up to a power of 2)."
 _crt_params(bits::Int, K::Int) = (K2 = nextpow(2, max(K, 2)); lock(() -> get!(() -> _CrtParams(bits, K2), _CRTP_CACHE, (bits, K2)), _CRTP_LOCK))
 
@@ -60,6 +62,7 @@ function gemm_ozaki!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::AbstractMatr
     end
     C
 end
+
 "Slice scheme for MultiFloat (NS(NS+1)/2 dgemms; kept for comparison with the residue scheme)."
 function _gemm_slice!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::AbstractMatrix{T};
                       sub::Bool=false, wc::Int=256) where {T<:MultiFloat}
@@ -114,12 +117,14 @@ function gemm_mt!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::AbstractMatrix{
     end
     C
 end
+
 function _gemm_cols!(C, A, B, cols, sub)
     @inbounds for j in cols, k in axes(A, 2)
         b = sub ? -B[k, j] : B[k, j]
         for i in axes(A, 1); C[i, j] += A[i, k] * b; end
     end
 end
+
 function _gemm_cols!(C::AbstractMatrix{BigFloat}, A::AbstractMatrix{BigFloat}, B::AbstractMatrix{BigFloat}, cols, sub)
     nb = BigFloat(; precision=_prec(C))
     @inbounds for j in cols, k in axes(A, 2)
@@ -127,7 +132,9 @@ function _gemm_cols!(C::AbstractMatrix{BigFloat}, A::AbstractMatrix{BigFloat}, B
         for i in axes(A, 1); c = C[i, j]; mpfr_fma!(c, A[i, k], nb, c); end
     end
 end
+
 _addto!(C, P, sub) = (sub ? (C .-= P) : (C .+= P); nothing)
+
 function _addto!(C::AbstractMatrix{BigFloat}, P::AbstractMatrix{BigFloat}, sub)
     @inbounds for j in axes(C, 2), i in axes(C, 1)
         c = C[i, j]; sub ? mpfr_sub!(c, c, P[i, j]) : mpfr_add!(c, c, P[i, j])
@@ -136,6 +143,7 @@ function _addto!(C::AbstractMatrix{BigFloat}, P::AbstractMatrix{BigFloat}, sub)
 end
 
 const _OZ_KMIN = 32       # reconstruction costs about 15 fma per element, so short inner products stay in gemm_mt!
+
 "C ← C ± A B: `gemm_ozaki!` for supported types with long inner products, otherwise `gemm_mt!`."
 function _gemm!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::AbstractMatrix{T}; sub::Bool=false) where {T}
     if (T === BigFloat || T <: MultiFloat) && size(A, 2) >= _OZ_KMIN && size(A, 1) * size(B, 2) >= 1024
@@ -144,7 +152,10 @@ function _gemm!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::AbstractMatrix{T}
         gemm_mt!(C, A, B; sub)
     end
 end
+
 "A B as a new matrix (Ozaki scheme when it pays)."
 mul_ozaki(A::AbstractMatrix{T}, B::AbstractMatrix{T}) where {T} = _gemm!(_zeros_like(A, size(A, 1), size(B, 2)), A, B)
+
 _zeros_like(A::AbstractMatrix{T}, m, n) where {T} = zeros(T, m, n)
+
 _zeros_like(A::AbstractMatrix{BigFloat}, m, n) = (p = _prec(A); BigFloat[BigFloat(0; precision=p) for _ in 1:m, _ in 1:n])

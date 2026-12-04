@@ -8,6 +8,7 @@
 # rank-2 update over columns.
 
 using GenericLinearAlgebra: EigenQ, SymmetricTridiagonalFactorization, symtri!
+
 using LinearAlgebra: SymTridiagonal, diag, givensAlgorithm
 
 const _MT_MIN_WORK = 20_000
@@ -34,6 +35,7 @@ function lmulQ_mt!(Q::EigenQ, B::StridedMatrix)
     end
     B
 end
+
 @inline function _applyH_col!(B, h, τ, rows, j)
     @inbounds begin
         t = τ * (h' * view(B, rows, j))
@@ -48,9 +50,13 @@ struct RotLog{T}
     s::Vector{T}
     idx::Vector{Int}
 end
+
 RotLog{T}() where {T} = RotLog{T}(T[], T[], Int[])
+
 Base.length(r::RotLog) = length(r.idx)
+
 @inline _record!(r::RotLog, c, s, j) = (push!(r.c, c); push!(r.s, s); push!(r.idx, j); r)
+
 Base.empty!(r::RotLog) = (empty!(r.c); empty!(r.s); empty!(r.idx); r)
 
 "Apply the recorded rotations to V, parallel over row blocks."
@@ -67,6 +73,7 @@ function apply_rots!(V::Matrix, r::RotLog; nt::Int=Threads.nthreads())
     end
     V
 end
+
 @inline function _rot_rows!(V, r::RotLog, rows)
     @inbounds for t = 1:length(r.idx)
         c = r.c[t]; s = r.s[t]; j = r.idx[t]
@@ -95,6 +102,7 @@ function _eig2x2_rec!(d::StridedVector, e::StridedVector, j::Integer, r::RotLog)
     end
     _record!(r, c, s, j)
 end
+
 function _singleShiftQL_rec!(S::SymTridiagonal, shift::Number, istart::Integer, iend::Integer, r::RotLog)
     d, e = S.dv, S.ev
     γi = d[iend] - shift
@@ -175,7 +183,9 @@ function symtri_mt!(A::Symmetric{T}) where {T<:Real}
     end
     SymmetricTridiagonalFactorization(EigenQ('U', AS, τ), SymTridiagonal(diag(AS), diag(AS, 1)))
 end
+
 _par_or_serial(nt, work, r, f) = nt == 1 || work < _MT_MIN_WORK ? f(r) : _foreach_chunk(f, r)
+
 # ũ = τk Ã x for the symmetric Ã stored in the upper triangle; each ũ[i] accumulates over columns in order.
 @inline function _symv_rows!(ũ, AS, x, τk, nk, rows)
     @inbounds begin
@@ -186,6 +196,7 @@ _par_or_serial(nt, work, r, f) = nt == 1 || work < _MT_MIN_WORK ? f(r) : _foreac
         end
     end
 end
+
 @inline function _rank2_col!(AS, x, ũ, ξ, j)
     @inbounds begin
         xⱼ = x[j]; ũⱼ = ũ[j]; ξxⱼ = ξ * xⱼ
@@ -204,6 +215,7 @@ function eigen_mt(A::Symmetric{T}; tol=eps(T), sortby=LinearAlgebra.eigsortby) w
     d, V = eigQL_mt!(F.diagonals, V; tol=tol)
     LinearAlgebra.Eigen(LinearAlgebra.sorteig!(d, V, sortby)...)
 end
+
 eigen_mt(A::AbstractMatrix; kw...) = eigen_mt(Symmetric(A); kw...)
 
 # Qᵀ B (reflectors applied from the first), B is n×k with small k.
@@ -239,37 +251,4 @@ function eigen_proj(A::Symmetric{T}, Y::AbstractMatrix; tol=eps(T)) where {T<:Re
     d, W = eigQL_mt!(F.diagonals, W; tol=tol)
     d, W = LinearAlgebra.sorteig!(d, W, LinearAlgebra.eigsortby)
     (values=d, P=Matrix(permutedims(W)))
-end
-
-"""
-    xtHx_mt(X, H) -> X' * H * X
-
-Computed as (XᵀH)X like Julia's three-argument `*`, threaded over output columns with the inner sums in increasing
-order (bit-identical to `X' * H * X` for generic element types).
-"""
-function xtHx_mt(X::AbstractMatrix{T}, H::AbstractMatrix{T}) where {T}
-    M, K = size(X)
-    size(H) == (M, M) || throw(DimensionMismatch("H must be $(M)×$(M)"))
-    Hf = H isa Symmetric ? Matrix(H) : H
-    W = Matrix{T}(undef, K, M)                       # W = Xᵀ H
-    _par_cols(j -> _dotcols!(W, X, Hf, j, true), M, K * M)
-    A = Matrix{T}(undef, K, K)                       # A = W X
-    _par_cols(j -> _dotcols!(A, W, X, j, false), K, K * K)
-    A
-end
-# C[i, j] = Σ_k P[k, i] Q[k, j] (tP) or Σ_k P[i, k] Q[k, j], k increasing
-function _dotcols!(C, P, Q, j, tP)
-    T = eltype(C)
-    @inbounds for i in axes(C, 1)
-        s = zero(T)
-        for k in axes(Q, 1); s += (tP ? P[k, i] : P[i, k]) * Q[k, j]; end
-        C[i, j] = s
-    end
-end
-function _par_cols(f, n, work)
-    if Threads.nthreads() == 1 || work < 10_000
-        foreach(f, 1:n)
-    else
-        Threads.@threads for j in 1:n; f(j); end
-    end
 end

@@ -1,47 +1,5 @@
 # Lowest eigenpair of H x = E S x by shifted inverse iteration (P = L⁻¹HL⁻ᵀ is never formed).
 
-"Lower triangle of H − σS (upper triangle zero), columns in parallel."
-shifted_lower(H::AbstractMatrix{T}, S::AbstractMatrix{T}, σ::T) where {T} = shifted_lower!(zeros(T, size(H)...), H, S, σ)
-"Write the lower triangle of H − σS into A (the upper triangle is untouched)."
-function shifted_lower!(A::AbstractMatrix{T}, H::AbstractMatrix{T}, S::AbstractMatrix{T}, σ::T) where {T}
-    M = size(H, 1)
-    _foreach_tri_cols(M) do cols
-        @inbounds for j in cols, i in j:M
-            A[i, j] = H[i, j] - σ * S[i, j]
-        end
-    end
-    A
-end
-
-"""
-    add_lowrank_lower!(A, V, c) -> A
-
-Add c·V Vᵀ (V is M×k) to the lower triangle of A. Used to lift converged lower states in inverse iteration (`lift`).
-"""
-function add_lowrank_lower!(A::AbstractMatrix{T}, V::AbstractMatrix{T}, c) where {T}
-    M, k = size(V)
-    W = V .* T(c)
-    _foreach_tri_cols(M) do cols
-        @inbounds for j in cols, i in j:M
-            s = A[i, j]
-            for m in 1:k; s += W[i, m] * V[j, m]; end
-            A[i, j] = s
-        end
-    end
-    A
-end
-function add_lowrank_lower!(A::Union{SymPacked,AbstractMatrix{BigFloat}}, V::AbstractMatrix{BigFloat}, c)
-    M, k = size(V); p = precision(V[1, 1])
-    W = [BigFloat(V[i, m] * c; precision=p) for i in 1:M, m in 1:k]
-    GC.@preserve A V W _foreach_tri_cols(M) do cols
-        @inbounds for j in cols, i in j:M
-            a = _el(A, i, j)
-            for m in 1:k; mpfr_fma!(a, W[i, m], V[j, m], a); end
-        end
-    end
-    A
-end
-
 """
     lowest_eig_si(H, S, σ; x0, chol!, maxit=30, rounds=6, tol=10eps, work, lift, etol, etol_dx, prods)
         -> (E, x, nit, converged, σ) or nothing

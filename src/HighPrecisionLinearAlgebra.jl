@@ -24,22 +24,33 @@ using Mmap
 using Serialization
 using Serialization: AbstractSerializer
 
-include("mpfr.jl")
-include("dense.jl")
-include("packed.jl")
-include("ozaki.jl")
-include("crt.jl")
-include("ifma.jl")
-include("crt_left.jl")
-include("gemm.jl")
-include("lu.jl")
-include("qr.jl")
-include("refine.jl")
-include("eigen_mt.jl")
-include("lowest.jl")
-include("spill.jl")
-include("stream.jl")
-include("ooc.jl")
+# Layers: each file uses only names defined in itself or in files included before it.
+# core: element types, threads, storage (RAM and disk)
+include("core/numbers.jl")
+include("core/threads.jl")
+include("core/fileio.jl")
+include("core/storage.jl")
+include("core/disk.jl")
+# ozaki: the parts of the Ozaki scheme (slices; residues → products → reconstruction; IFMA kernels)
+include("ozaki/slices.jl")
+include("ozaki/residues.jl")
+include("ozaki/reconstruct.jl")
+include("ozaki/ifma.jl")
+# products: symmetric updates, general products, symmetric matrix operations
+include("products/syrk.jl")
+include("products/gemm.jl")
+include("products/symmetric.jl")
+# factor: triangular solves, Cholesky, LU, QR
+include("factor/triangular.jl")
+include("factor/cholesky.jl")
+include("factor/cholesky_left.jl")
+include("factor/cholesky_ooc.jl")
+include("factor/lu.jl")
+include("factor/qr.jl")
+# eigen: eigensolvers
+include("eigen/eigen_mt.jl")
+include("eigen/lowest.jl")
+include("eigen/refine.jl")
 
 export chol_lower!, chol_lower_persist!, chol_lower_ozaki!, llt_solve!, lt_solve!, ltri_solve!, trsm_lower_ozaki!, copy_leading!
 export chol_lower_crt_left!, has_ifma, chol_lower_ozaki_ooc!, spill!, spilled, release_pages!, evict!

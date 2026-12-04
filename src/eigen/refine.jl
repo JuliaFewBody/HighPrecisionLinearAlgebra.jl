@@ -10,17 +10,27 @@
 #   Rectangular matrices go through a QR factorization first.
 
 _frob(A) = sqrt(sum(x -> Float64(x)^2, A; init=0.0))
+
 _mT(A, B) = mul_ozaki(permutedims(A), B)                        # AᵀB (the transpose only shares elements)
+
 _tofloat64(A) = Float64.(A)
+
 _convert_like(::Type{T}, X::AbstractMatrix{Float64}, prec) where {T} =
     T === BigFloat ? BigFloat[BigFloat(x; precision=prec) for x in X] : T.(X)
+
 _prec_of(A::AbstractMatrix{BigFloat}) = _prec(A)
+
 _prec_of(A) = 0
+
 _eps_of(A::AbstractMatrix{BigFloat}) = 2.0^(-_prec(A))
+
 _eps_of(A::AbstractMatrix{T}) where {T} = Float64(eps(T))
+
 "I − G as a new matrix."
 _I_minus(G::AbstractMatrix) = (R = -G; for i in axes(R, 1); R[i, i] += 1; end; R)
+
 _offdiag_frob(S) = sqrt(max(_frob(S)^2 - sum(i -> Float64(S[i, i])^2, axes(S, 1); init=0.0), 0.0))
+
 _sym(C) = (C + permutedims(C)) / 2
 
 "Index sets (size ≥ 2) of eigenvalues chained by gaps ≤ δ when sorted."
@@ -37,6 +47,7 @@ function _clusters(λ::AbstractVector, δ::Float64)
     length(cur) > 1 && push!(cl, cur)
     cl
 end
+
 "λᵢ = xᵢᵀ A xᵢ / xᵢᵀ B xᵢ for the columns of X."
 function _rayleigh!(λ, A, B, X)
     AX = mul_ozaki(A, X); BX = B === nothing ? X : mul_ozaki(B, X)
@@ -47,6 +58,7 @@ function _rayleigh!(λ, A, B, X)
     end
     λ
 end
+
 "Replace columns J of X by X_J W."
 function _rotate_cols!(X, J, W)
     XJ = mul_ozaki(X[:, J], W)
@@ -115,6 +127,7 @@ function eigen_refine(A::AbstractMatrix{T}, B::Union{Nothing,AbstractMatrix{T}}=
     p = sortperm(Float64.(λ))
     λ[p], X[:, p], (iters=iters, clusters=ncl, corr=corr)
 end
+
 eigen_refine(A::Symmetric; kw...) = eigen_refine(Matrix(A); kw...)
 
 """

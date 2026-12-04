@@ -77,12 +77,15 @@ struct _LeftDgemm
     tmps::Vector{_CrtTmp}
     rts::Vector{_ResTmp}
 end
+
 function _LeftDgemm(bits, nb, M)
     cp = _CrtParams(bits, M); nm = length(cp.p); nt = Threads.nthreads()
     _LeftDgemm(cp, _calloc_array(Float64, M, nb, nm), Array{Float64,3}[], [_CrtTmp(cp, bits) for _ in 1:nt],
                [_ResTmp(cp, nb) for _ in 1:nt])
 end
+
 _free!(bk::_LeftDgemm) = (_free_array!(bk.G); foreach(_free_array!, bk.F); empty!(bk.F); nothing)
+
 function _left_products!(bk::_LeftDgemm, b, j1, w, Mr, panels)
     nm = length(bk.cp.p); G = bk.G
     rbs = collect(Iterators.partition(1:Mr, cld(Mr, _gemm_split(nm, Threads.nthreads(), Mr))))
@@ -97,6 +100,7 @@ function _left_products!(bk::_LeftDgemm, b, j1, w, Mr, panels)
     end
     nothing
 end
+
 "Keep the residues of the finished columns j1:j2, rows j2+1:M, with the fixed row scales e."
 function _left_store!(bk::_LeftDgemm, A, j1, j2, e)
     Mr = size(A, 1) - j2; K = j2 - j1 + 1
@@ -108,8 +112,11 @@ end
 # The residues of L are kept per tile of 16 rows: LT[t][r, p, m] holds row i = 16(t−1) + r, column p ≤ 16t. The product
 # for a panel runs over all previous columns in one kernel call (reducing every 4096 terms). nb is a multiple of 16.
 const _IF_PAD = 32
+
 const _IFMA_SW = Ref(8)          # sub-panel width (columns factored in extended precision at a time)
+
 const _IFMA_KMAX = Ref(4096)     # terms accumulated in lo/hi before a reduction (K·2^52 ≤ 2^64); smaller for testing
+
 struct _LeftIfma
     cp::_IfmaParams
     Gl::Array{UInt64,3}                 # Gl/Gh[ii, jj, m] (M + 32 rows, nb + 8 columns: the kernel reads past the edges)
@@ -118,6 +125,7 @@ struct _LeftIfma
     Bp::Vector{Vector{UInt64}}          # packed B per prime (6 columns × K × column blocks)
     tmps::Vector{_IfmaTmp}
 end
+
 function _LeftIfma(bits, nb, M)
     has_ifma() || throw(ArgumentError("this CPU has no AVX-512 IFMA (use ifma = false)"))
     nb % 16 == 0 || throw(ArgumentError("the IFMA path needs nb to be a multiple of 16"))
@@ -127,8 +135,10 @@ function _LeftIfma(bits, nb, M)
               [_calloc_array(UInt64, 16, 16t, nm) for t in 1:T], [_calloc_array(UInt64, 6 * M * cld(nb, 6)) for _ in 1:nm],
               [_IfmaTmp(cp, bits) for _ in 1:Threads.nthreads()])
 end
+
 _free!(bk::_LeftIfma) = (_free_array!(bk.Gl); _free_array!(bk.Gh); foreach(_free_array!, bk.LT); foreach(_free_array!, bk.Bp);
                          empty!(bk.LT); empty!(bk.Bp); nothing)
+
 """
 Add the contribution of columns ka:kb to (lo, hi) of columns cs:ce, rows rs:M (rows and columns of G are counted from
 the panel start j1). `load = false` overwrites in the first block. Longer sums are reduced every KMAX terms.
@@ -162,6 +172,7 @@ function _ifma_prod!(bk::_LeftIfma, ka, kb, cs, ce, rs, M, j1, load::Bool)
     end
     nothing
 end
+
 function _ifma_prod_chunk!(bk::_LeftIfma, m, ch, ka, K, cs, w, j1, load)
     cp = bk.cp; Gl = bk.Gl; Gh = bk.Gh; ldg = size(Gl, 1); nbg = size(Gl, 2)
     nct = cld(w, 6); Bp = bk.Bp[m]; km = _IFMA_KMAX[]
@@ -194,6 +205,7 @@ function _ifma_prod_chunk!(bk::_LeftIfma, m, ch, ka, K, cs, w, j1, load)
     end
     nothing
 end
+
 "Number of terms accumulated since the last reduction after `_ifma_prod!(…, load = false)` with K terms."
 function _ifma_nterms(K, km)
     K <= km && return K
@@ -201,6 +213,7 @@ function _ifma_nterms(K, km)
     while k < K; kn = min(K - k, km - 1); n = 1 + kn; k += kn; end
     n
 end
+
 "Reduce rows rs:M, columns cs:ce of the panel's (lo, hi) to lo = value mod p, hi = 0."
 function _ifma_norm_region!(bk::_LeftIfma, rs, M, cs, ce, j1)
     cp = bk.cp
@@ -210,6 +223,7 @@ function _ifma_norm_region!(bk::_LeftIfma, rs, M, cs, ce, j1)
         end
     end
 end
+
 "Reconstruction worker: column c0+j (j = 1..w), rows c0+i (j ≤ i ≤ Mr); row and column of G are go+i and go+j."
 function _ifma_recon_worker!(bk::_LeftIfma, A, ev, slot, next, w, Mr, c0, go)
     tmp = bk.tmps[slot]; cp = bk.cp

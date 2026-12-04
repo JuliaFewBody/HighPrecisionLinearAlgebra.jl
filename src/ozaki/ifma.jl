@@ -9,14 +9,21 @@
 # Used only on CPUs that report avx512ifma (`has_ifma()`); the instructions are not compiled unless called.
 
 const _NT8 = NTuple{8,VecElement{UInt64}}
+
 @inline _mlo(c::_NT8, a::_NT8, b::_NT8) = ccall("llvm.x86.avx512.vpmadd52l.uq.512", llvmcall, _NT8, (_NT8, _NT8, _NT8), c, a, b)
+
 @inline _mhi(c::_NT8, a::_NT8, b::_NT8) = ccall("llvm.x86.avx512.vpmadd52h.uq.512", llvmcall, _NT8, (_NT8, _NT8, _NT8), c, a, b)
+
 @inline _vld(p::Ptr{UInt64}) = unsafe_load(Ptr{_NT8}(p))            # unaligned load
+
 @inline _vst(p::Ptr{UInt64}, v::_NT8) = unsafe_store!(Ptr{_NT8}(p), v)
+
 @inline _vb(x::UInt64) = ntuple(_ -> VecElement(x), Val(8))
+
 const _V0 = ntuple(_ -> VecElement(UInt64(0)), Val(8))
 
 const _HAS_IFMA = Ref{Union{Nothing,Bool}}(nothing)
+
 """
     has_ifma() -> Bool
 
@@ -56,12 +63,14 @@ function _isprime64(n::UInt64)
     end
     true
 end
+
 "−p⁻¹ mod 2^64 for odd p."
 function _mont_ninv(p::UInt64)
     x = p                                  # p·p ≡ 1 mod 8
     for _ in 1:6; x *= 2 - p * x; end      # Newton: doubles the correct bits
     -x
 end
+
 "a·2^{−64} mod p (Montgomery reduction; p < 2^52, a up to a few p·2^64)."
 @inline function _redc(a::UInt128, p::UInt64, ninv::UInt64)
     m = (a % UInt64) * ninv
@@ -69,6 +78,7 @@ end
     while t >= p; t -= p; end
     t
 end
+
 _mont(x::Integer, p::UInt64) = UInt64(mod(BigInt(x) << 64, p))     # x·2^64 mod p (constant in Montgomery form)
 
 """
@@ -91,6 +101,7 @@ struct _IfmaParams
     C::Matrix{Float64}         # C[k, :]: digit k of P/p_m (m = 1..nm), of (P/p_m)·2^26 (nm+m), and of P (2nm+1)
     nq::Int
 end
+
 function _IfmaParams(bits::Int, K::Int)
     lk = ceil(Int, log2(max(K, 2)))
     B = bits + lk + 8
@@ -182,6 +193,7 @@ rounding). Return the sign (±1). Requires |x| < 2^e (as `_crt_pieces!`).
         sg < 0 ? -1 : 1
     end
 end
+
 "Residues in [0, p) of the elements in rows lo+ii−1 (ii ∈ rows) and columns P, scaled by e[ii], into bk.LT (crt_left.jl)."
 function _ifma_res_rows!(bk, A, lo, P::UnitRange{Int}, e, cp::_IfmaParams, rows, lm::Vector{UInt64})
     nm = length(cp.p); B = cp.B; n52 = cp.n52
@@ -201,6 +213,7 @@ function _ifma_res_rows!(bk, A, lo, P::UnitRange{Int}, e, cp::_IfmaParams, rows,
     end
     nothing
 end
+
 function _ifma_res!(bk, A, lo, P, e, cp::_IfmaParams)
     Mr = size(A, 1) - lo + 1
     n = min(Threads.nthreads(), Mr)
@@ -218,6 +231,7 @@ struct _IfmaTmp
     big::BigInt
     t::BigFloat
 end
+
 function _IfmaTmp(cp::_IfmaParams, prec::Int)
     nm = length(cp.p); nl = cld(cp.nq, 4)
     _IfmaTmp(zeros(_CRT_RB, 2nm + 1), zeros(_CRT_RB, cp.nq), zeros(_CRT_RB), Base.GMP.MPZ.realloc2(64nl), BigFloat(; precision=prec + 64))
