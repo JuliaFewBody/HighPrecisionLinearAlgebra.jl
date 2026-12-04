@@ -451,6 +451,7 @@ end
             if has_ifma()
                 L3 = fresh(A); @test chol_lower_crt_left!(L3; nb=64, ifma=true); tril!(L3)
                 @test rel(L3) <= 4 * rel(Lr) + 1e-94
+                @test L3 == L2                                     # both paths: the same sums, rounded once
                 old = HP._IFMA_KMAX[]
                 try
                     HP._IFMA_KMAX[] = 100                          # reductions in the middle of the sums: exact, same result
@@ -481,6 +482,7 @@ end
         if has_ifma()
             L3 = fresh(A); @test chol_lower_crt_left!(L3; nb=64, ifma=true); tril!(L3)
             @test rel(L3) <= 4 * rel(Lr) + 1e-60
+            @test L3 == L2
         end
     end
     H2 = Float64x4.(randn(M, M)); H2 = H2 + H2'

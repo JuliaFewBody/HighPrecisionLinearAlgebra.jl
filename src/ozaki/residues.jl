@@ -112,7 +112,7 @@ end
 F[k, i, m] = round(x(i, k)·2^{B−e[i]}) mod p_m (symmetric residue) for i ∈ rows, k ∈ 1:K, where x(i, k) = get(i, k) and
 e[i] is set to the scale max_k |x(i,k)| < 2^{e[i]} (typemin if the row is zero). With `fixed = true` the given e[i] are
 used instead (they must bound the row). Residues come from the 16-bit digits times 2^{16(q−1)} mod p_m (one small dgemm
-per row, sums < 2^45 are exact).
+per group of rows, sums < 2^45 are exact).
 """
 function _gres!(F::AbstractArray{Float64,3}, e::AbstractVector{Int}, get::G, rows, K::Int, cp::_CrtParams, rts;
                 fixed::Bool=false) where {G}
@@ -131,40 +131,44 @@ digit slots; the residues are then one small dgemm per row, as for MPFR (|slot| 
 """
 function _gres_rows!(F, e, get::G, rows, K, cp::_CrtParams, rt::_ResTmp, ::Val{true}, fixed::Bool) where {G}
     nm = length(cp.p); B = cp.B; nin = cp.nin
-    PC = view(rt.PC, 1:K, :); R = view(rt.R, 1:K, :)
-    @inbounds for i in rows
-        if fixed
-            ei = e[i]
-        else
-            ei = typemin(Int)
-            for k in 1:K
-                x0 = get(i, k)._limbs[1]
-                iszero(x0) || isfinite(x0) && (ex = exponent(x0) + 2; ex > ei && (ei = ex))
+    rb = max(1, size(rt.PC, 1) ÷ K)                       # rows per dgemm (short rows are batched)
+    @inbounds for grp in Iterators.partition(rows, rb)
+        n = length(grp) * K
+        PC = view(rt.PC, 1:n, :); R = view(rt.R, 1:n, :); fill!(PC, 0.0)
+        for (r, i) in enumerate(grp)
+            o = (r - 1) * K
+            if fixed
+                ei = e[i]
+            else
+                ei = typemin(Int)
+                for k in 1:K
+                    x0 = get(i, k)._limbs[1]
+                    iszero(x0) || isfinite(x0) && (ex = exponent(x0) + 2; ex > ei && (ei = ex))
+                end
+                e[i] = ei
             end
-            e[i] = ei
-        end
-        if ei == typemin(Int)
-            for m in 1:nm, k in 1:K; F[k, i, m] = 0.0; end
-            continue
-        end
-        for k in 1:K
-            for q in 1:nin; PC[k, q] = 0.0; end
-            for y0 in get(i, k)._limbs
-                t = round(ldexp(y0, B - ei))
-                iszero(t) && continue
-                a = abs(t); sh = max(exponent(a) - 52, 0)
-                mt = unsafe_trunc(UInt64, ldexp(a, -sh)); sg = t < 0 ? -1.0 : 1.0
-                for q in sh >> 4:min((sh + 52) >> 4, nin - 1)
-                    lo = 16q - sh
-                    PC[k, q+1] += sg * Float64((lo >= 0 ? mt >> lo : mt << -lo) & 0xffff)
+            ei == typemin(Int) && continue                 # zero row: zero digits
+            for k in 1:K
+                for y0 in get(i, k)._limbs
+                    t = round(ldexp(y0, B - ei))
+                    iszero(t) && continue
+                    a = abs(t); sh = max(exponent(a) - 52, 0)
+                    mt = unsafe_trunc(UInt64, ldexp(a, -sh)); sg = t < 0 ? -1.0 : 1.0
+                    for q in sh >> 4:min((sh + 52) >> 4, nin - 1)
+                        lo = 16q - sh
+                        PC[o+k, q+1] += sg * Float64((lo >= 0 ? mt >> lo : mt << -lo) & 0xffff)
+                    end
                 end
             end
         end
         BLAS.gemm!('N', 'N', 1.0, PC, cp.pw, 0.0, R)
         for m in 1:nm
             pm = cp.p[m]; pi = cp.pinv[m]
-            @simd for k in 1:K
-                F[k, i, m] = _smod(R[k, m], pm, pi)
+            for (r, i) in enumerate(grp)
+                o = (r - 1) * K
+                @simd for k in 1:K
+                    F[k, i, m] = _smod(R[o+k, m], pm, pi)
+                end
             end
         end
     end
@@ -172,32 +176,40 @@ function _gres_rows!(F, e, get::G, rows, K, cp::_CrtParams, rt::_ResTmp, ::Val{t
 end
 
 function _gres_rows!(F, e, get::G, rows, K, cp::_CrtParams, rt::_ResTmp, ::Val{false}, fixed::Bool) where {G}
-    nm = length(cp.p); B = cp.B; nin = cp.nin
-    pcs = rt.pcs; PC = view(rt.PC, 1:K, :); R = view(rt.R, 1:K, :); sg = rt.sg
-    @inbounds for i in rows
-        if fixed
-            ei = e[i]
-        else
-            ei = typemin(Int)
-            for k in 1:K
-                ex = _mpfr_exp(get(i, k)); ex > ei && (ei = ex)
+    nm = length(cp.p); B = cp.B; nin = cp.nin; pcs = rt.pcs; sg = rt.sg
+    rb = max(1, size(rt.PC, 1) ÷ K)                       # rows per dgemm (short rows are batched)
+    @inbounds for grp in Iterators.partition(rows, rb)
+        n = length(grp) * K
+        PC = view(rt.PC, 1:n, :); R = view(rt.R, 1:n, :)
+        for (r, i) in enumerate(grp)
+            o = (r - 1) * K
+            if fixed
+                ei = e[i]
+            else
+                ei = typemin(Int)
+                for k in 1:K
+                    ex = _mpfr_exp(get(i, k)); ex > ei && (ei = ex)
+                end
+                ei < -(Int64(1) << 40) && (ei = typemin(Int))
+                e[i] = ei
             end
-            ei < -(Int64(1) << 40) && (ei = typemin(Int))
-            e[i] = ei
-        end
-        if ei == typemin(Int)
-            for m in 1:nm, k in 1:K; F[k, i, m] = 0.0; end
-            continue
-        end
-        for k in 1:K
-            sg[k] = _crt_pieces!(pcs, get(i, k), B, ei, nin)
-            for q in 1:nin; PC[k, q] = pcs[q]; end
+            if ei == typemin(Int)                          # zero row
+                for k in 1:K; sg[o+k] = 1.0; for q in 1:nin; PC[o+k, q] = 0.0; end; end
+                continue
+            end
+            for k in 1:K
+                sg[o+k] = _crt_pieces!(pcs, get(i, k), B, ei, nin)
+                for q in 1:nin; PC[o+k, q] = pcs[q]; end
+            end
         end
         BLAS.gemm!('N', 'N', 1.0, PC, cp.pw, 0.0, R)
         for m in 1:nm
             pm = cp.p[m]; pi = cp.pinv[m]
-            @simd for k in 1:K
-                F[k, i, m] = sg[k] * _smod(R[k, m], pm, pi)
+            for (r, i) in enumerate(grp)
+                o = (r - 1) * K
+                @simd for k in 1:K
+                    F[k, i, m] = sg[o+k] * _smod(R[o+k, m], pm, pi)
+                end
             end
         end
     end
