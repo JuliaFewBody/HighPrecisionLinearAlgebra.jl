@@ -1,4 +1,4 @@
-# Symmetric trailing updates A[i, c] −= Σ_{p∈P} A[i,p] A[c,p] (i ≥ c) with the residue scheme (workspace `_CrtWS`),
+# Symmetric trailing updates A[i, c] −= Σ_{p∈P} A[i,p] A[c,p] (i ≥ c) with Ozaki scheme II (workspace `_CrtWS`),
 # used by the Cholesky factorizations.
 
 """
@@ -17,7 +17,7 @@ struct _CrtWS
 end
 
 function _CrtWS(bits::Int, nb::Int, M::Int; wc::Int=128)
-    cp = _CrtParams(bits, nb); nm = length(cp.p); nt = Threads.nthreads()
+    cp = _crt_params(bits, nb); nm = length(cp.p); nt = Threads.nthreads()
     _CrtWS(cp, _calloc_array(Float64, nb, M, nm), _calloc_array(Float64, M, min(wc, M), nm), zeros(Int, M), min(wc, M), bits,
            [_CrtTmp(cp, bits) for _ in 1:nt], [_ResTmp(cp, nb) for _ in 1:nt])
 end
@@ -25,7 +25,7 @@ end
 _free!(ws::_CrtWS) = (_free_array!(ws.F); _free_array!(ws.G); nothing)
 
 """
-A[i, c] −= Σ_{p∈P} A[i,p] A[c,p] (i ∈ max(lo, rlo):M, c ∈ lo:lo+w−1, i ≥ c) with the residue scheme, wc columns at a time:
+A[i, c] −= Σ_{p∈P} A[i,p] A[c,p] (i ∈ max(lo, rlo):M, c ∈ lo:lo+w−1, i ≥ c) with Ozaki scheme II, wc columns at a time:
 one dgemm per (prime, row block) in Julia tasks, then reconstruction per (column, 64 rows). Each element depends only on
 its inputs and scales, so the result does not depend on rlo.
 """

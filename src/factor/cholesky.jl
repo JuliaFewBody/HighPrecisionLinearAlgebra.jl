@@ -110,7 +110,7 @@ function chol_lower_ozaki!(A::AbstractMatrix{T}; nb::Int=256, leaf::Int=16, ozmi
     nb = max(1, min(nb, M))
     ws = T === BigFloat || T <: MultiFloat ? _CrtWS(_nbits(A), nb, M; wc=wc) : nothing
     try
-        _with_blas_threads(1) do                  # the residue scheme runs one dgemm per prime in Julia tasks
+        _with_blas_threads(1) do                  # Ozaki scheme II runs one dgemm per prime in Julia tasks
             k1 = 1
             while k1 <= M
                 k2 = min(k1 + nb - 1, M)

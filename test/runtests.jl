@@ -33,7 +33,7 @@ fro(X) = sqrt(sum(x -> Float64(x)^2, X))
     end
 end
 
-@testset "residue scheme: Cholesky, digits and reconstruction" begin
+@testset "Ozaki scheme II: Cholesky, digits and reconstruction" begin
     setprecision(BigFloat, 320) do
         M = 260
         X = BigFloat.(randn(M, M)) ./ M; S = fresh(X'X + I)
@@ -445,7 +445,7 @@ end
             rel(L) = maximum(abs(L[i, j] - L1[i, j]) / sqrt(A[i, i] * A[j, j]) for j in 1:M for i in j:M)
             Lr = fresh(A); @test chol_lower_ozaki!(Lr; nb=64); tril!(Lr)
             L2 = fresh(A); @test chol_lower_crt_left!(L2; nb=64, ifma=false); tril!(L2)
-            @test rel(L2) <= 4 * rel(Lr) + 1e-94                   # same accuracy as the right-looking residue scheme
+            @test rel(L2) <= 4 * rel(Lr) + 1e-94                   # same accuracy as the right-looking Ozaki scheme II
             Lp = SymPacked(A); @test chol_lower_crt_left!(Lp; nb=64, ifma=false)
             @test all(Lp[i, j] == L2[i, j] for j in 1:M for i in j:M)
             if has_ifma()

@@ -1,6 +1,6 @@
 # Residue products with AVX-512 IFMA (52-bit integer multiply-add, vpmadd52luq / vpmadd52huq).
 #
-# With primes just below 2^52 the residue scheme needs about half as many primes as with the Float64 dgemm (primes
+# With primes just below 2^52 Ozaki scheme II needs about half as many primes as with the Float64 dgemm (primes
 # below ~2^23). The product ab < 2^104 of residues a, b < p < 2^52 is accumulated as its low and high 52 bits in two
 # 64-bit lanes, so up to 4096 terms can be summed (K·2^52 ≤ 2^64) before (lo, hi) is reduced modulo p again.
 # Reductions use Montgomery's REDC in UInt128. For the reconstruction, t_m = Z·(P/p_m)⁻¹ mod p_m is split into 26-bit
@@ -82,7 +82,7 @@ end
 _mont(x::Integer, p::UInt64) = UInt64(mod(BigInt(x) << 64, p))     # x·2^64 mod p (constant in Montgomery form)
 
 """
-Constants of the IFMA residue scheme for `bits` bits and inner products of length ≤ K. The input integers have
+Constants of the Ozaki scheme II with IFMA for `bits` bits and inner products of length ≤ K. The input integers have
 B = bits + ⌈log2 K⌉ + 8 bits as in crt.jl, and the product of the primes is P > 4K·2^{2B}.
 """
 struct _IfmaParams
@@ -131,6 +131,13 @@ function _IfmaParams(bits::Int, K::Int)
     _IfmaParams(B, nin, ps, _mont_ninv.(ps), 1 ./ Float64.(ps), pwm, n52, pw52, pw2, c1, c2,
                 [_mont(BigInt(1) << 52, p) for p in ps], [_mont(1, p) for p in ps], C, nq)
 end
+
+const _IFP_CACHE = Dict{Tuple{Int,Int},_IfmaParams}()
+
+const _IFP_LOCK = ReentrantLock()
+
+"`_IfmaParams` cached by (bits, K rounded up to a power of 2)."
+_ifma_params(bits::Int, K::Int) = (K2 = nextpow(2, max(K, 2)); lock(() -> get!(() -> _IfmaParams(bits, K2), _IFP_CACHE, (bits, K2)), _IFP_LOCK))
 
 # --- product kernel: 16 rows × 6 columns, K terms accumulated into lo/hi ---
 # A[i, k] = pA[i + 16(k−1)] (16-row tiles), B[k, j] = pB[j + 6(k−1)] (packed 6 columns), G column major with leading dimension ldg.

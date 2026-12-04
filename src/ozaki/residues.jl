@@ -26,7 +26,7 @@ function _crt_primes(bp::Int, need::Int)
     ps
 end
 
-"Constants of the residue scheme for `bits` bits and inner products of length ≤ K."
+"Constants of Ozaki scheme II for `bits` bits and inner products of length ≤ K."
 struct _CrtParams
     B::Int                    # bits of the input integers
     p::Vector{Float64}        # primes
@@ -59,6 +59,13 @@ function _CrtParams(bits::Int, K::Int)
     for k in 1:nq; C[k, nm+1] = piece(P, k); end
     _CrtParams(B, Float64.(ps), 1 ./ Float64.(ps), f, pw, C, nin, nq)
 end
+
+const _CRTP_CACHE = Dict{Tuple{Int,Int},_CrtParams}()
+
+const _CRTP_LOCK = ReentrantLock()
+
+"`_CrtParams` cached by (bits, K rounded up to a power of 2); building them takes milliseconds."
+_crt_params(bits::Int, K::Int) = (K2 = nextpow(2, max(K, 2)); lock(() -> get!(() -> _CrtParams(bits, K2), _CRTP_CACHE, (bits, K2)), _CRTP_LOCK))
 
 "Per-thread scratch for computing residues (inner length ≤ nb)."
 struct _ResTmp

@@ -9,8 +9,8 @@ Lowest eigenpair of H x = E S x (H, S symmetric, S positive definite) by shifted
 caller lowers σ. x is S-normalized and E is the Rayleigh quotient. Each iteration costs one S·vector product and one
 triangular solve (xᵀHx follows from (H − σS) x_new = S x_old; only the final E uses H·vector directly).
 
-Convergence: the change of x (largest component ratio) is below `tol` or stops shrinking (rounding floor); since the
-error of E is the square of that of x, E is then at its floor too. With `etol`, iteration also stops from the second
+Convergence: the change of x (largest component ratio) is below `tol` or stops shrinking (it has reached the rounding
+level); since the error of E is the square of that of x, E is then at that level too. With `etol`, iteration also stops from the second
 step once the change of E is ≤ etol while x shrinks fast (change ≤ 1e-3 of the previous) and is ≤ `etol_dx`.
 If no convergence within a round, σ is moved closer (E − gap/f, f = 10, 3, 1.5) and the factorization is redone.
 

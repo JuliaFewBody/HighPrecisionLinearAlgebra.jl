@@ -4,13 +4,6 @@
 # Error: only the rounding of the inputs to ⌈log2 K⌉ + 8 extra bits (relative to the row/column maxima) is inexact;
 # the integer sums are exact and the result is rounded once.
 
-const _CRTP_CACHE = Dict{Tuple{Int,Int},_CrtParams}()
-
-const _CRTP_LOCK = ReentrantLock()
-
-"Residue-scheme constants, cached by (bits, K rounded up to a power of 2)."
-_crt_params(bits::Int, K::Int) = (K2 = nextpow(2, max(K, 2)); lock(() -> get!(() -> _CrtParams(bits, K2), _CRTP_CACHE, (bits, K2)), _CRTP_LOCK))
-
 """
     gemm_ozaki!(C, A, B; sub=false, wc=256) -> C
 

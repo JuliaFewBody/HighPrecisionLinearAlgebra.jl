@@ -11,9 +11,9 @@
 # smaller). The residues of L take about M²/2 × (number of primes) × 8 bytes.
 
 """
-    chol_lower_crt_left!(A; nb=256, leaf=16, ozmin=16, wc=128, ifma=has_ifma(), done=0) -> Bool
+    chol_lower_crt_left!(A; nb=256, leaf=16, ozmin=16, wc=128, ifma=has_ifma(), done=0, times=nothing) -> Bool
 
-Left-looking blocked Cholesky with the residue scheme for BigFloat (also `SymPacked`) and MultiFloat; overwrites the
+Left-looking blocked Cholesky with Ozaki scheme II for BigFloat (also `SymPacked`) and MultiFloat; overwrites the
 lower triangle with L (same contract as `chol_lower!`) and returns false if A is not positive definite. The residues of the finished columns of L are kept and
 every element of L is reconstructed from them once.
 
@@ -26,10 +26,14 @@ Restart (`done = m`): if the leading m×m block holds the factor of A's leading 
 columns are factored left-looking; the work is about ∝ M³ − m³. The result agrees with a full factorization up to
 rounding (it is not bit-identical).
 
+`times = Dict{Symbol,Float64}()` receives the seconds spent in each phase: `:products` (residue products over the
+previous panels), `:products_panel` (inside a panel, IFMA path), `:reconstruction`, `:panel` (extended-precision
+factorization of the panels; on the dgemm path including their right-looking residue updates) and `:residues`.
+
 Extra memory: about M²/2 × (number of primes) × 8 bytes for the residues of L.
 """
 function chol_lower_crt_left!(A::AbstractMatrix{T}; nb::Int=256, leaf::Int=16, ozmin::Int=16, wc::Int=128,
-                              ifma::Bool=has_ifma(), done::Int=0) where {T<:Union{BigFloat,MultiFloat}}
+                              ifma::Bool=has_ifma(), done::Int=0, times=nothing) where {T<:Union{BigFloat,MultiFloat}}
     M = size(A, 1); bits = _nbits(A)
     0 <= done <= M || throw(ArgumentError("done must be in 0:M"))
     done == M && return true
@@ -40,14 +44,14 @@ function chol_lower_crt_left!(A::AbstractMatrix{T}; nb::Int=256, leaf::Int=16, o
     done > 0 && _left_rows!(A, done)
     if ifma
         try
-            return _with_blas_threads(() -> _chol_left_ifma!(A, eL, bk, 16cld(nb, 16); sw=_IFMA_SW[], done), 1)
+            return _with_blas_threads(() -> _chol_left_ifma!(A, eL, bk, 16cld(nb, 16); sw=_IFMA_SW[], done, times), 1)
         finally
             _free!(bk)
         end
     end
     nt = Threads.nthreads()
     bk = _LeftDgemm(bits, nb, M; kres=max(nb, done))
-    wsP = _CrtWS(bits, nb, M; wc=wc)              # updates inside a panel (right-looking residue scheme)
+    wsP = _CrtWS(bits, nb, M; wc=wc)              # updates inside a panel (right-looking, Ozaki scheme II)
     panels = [(k1, min(k1 + nb - 1, M)) for k1 in done+1:nb:M]
     done > 0 && pushfirst!(panels, (1, done))
     try
@@ -55,27 +59,38 @@ function chol_lower_crt_left!(A::AbstractMatrix{T}; nb::Int=256, leaf::Int=16, o
             for (b, (j1, j2)) in enumerate(panels)
                 w = j2 - j1 + 1; Mr = M - j1 + 1
                 if b == 1 && done > 0                     # the given columns: keep their residues only
-                    _left_store!(bk, A, j1, j2, view(eL, j2+1:M))
+                    _timed(times, :residues) do; _left_store!(bk, A, j1, j2, view(eL, j2+1:M)); end
                     continue
                 end
                 if b > 1
                     # residues of G[ii, jj] = Σ_{p<j1} L[i,p] L[c,p] (i = j1+ii−1, c = j1+jj−1), reconstructed once
-                    _left_products!(bk, b, j1, w, Mr, panels)
+                    _timed(times, :products) do; _left_products!(bk, b, j1, w, Mr, panels); end
                     ev = view(eL, j1:M)
                     njobs = sum(j -> cld(Mr - j + 1, _CRT_RB), 1:w)
                     next = Threads.Atomic{Int}(1)
-                    @sync for slot in 1:min(nt, njobs)
-                        Threads.@spawn _crt_recon_worker!(A, bk.G, ev, bk.cp, bk.tmps[slot], next, 1, w, Mr, j1 - 1, 1, 1)
+                    _timed(times, :reconstruction) do
+                        @sync for slot in 1:min(nt, njobs)
+                            Threads.@spawn _crt_recon_worker!(A, bk.G, ev, bk.cp, bk.tmps[slot], next, 1, w, Mr, j1 - 1, 1, 1)
+                        end
                     end
                 end
-                _chol_panel!(A, j1, j2, M; leaf, ws=wsP, ozmin) || return false
-                j2 < M && _left_store!(bk, A, j1, j2, view(eL, j2+1:M))
+                _timed(() -> _chol_panel!(A, j1, j2, M; leaf, ws=wsP, ozmin), times, :panel) || return false
+                j2 < M && _timed(times, :residues) do; _left_store!(bk, A, j1, j2, view(eL, j2+1:M)); end
             end
             true
         end
     finally
         _free!(wsP); _free!(bk)
     end
+end
+
+"f(), adding its time in seconds to times[key] unless times is nothing."
+@inline _timed(f, times::Nothing, key::Symbol) = f()
+
+function _timed(f, times, key::Symbol)
+    t0 = time_ns(); v = f()
+    times[key] = get(times, key, 0.0) + (time_ns() - t0) / 1e9
+    v
 end
 
 "Rows m+1:M of columns 1:m of L from the factored leading block L₁₁ (rows m+1:M hold A₂₁): L₂₁ = A₂₁L₁₁⁻ᵀ."
@@ -124,7 +139,7 @@ struct _LeftDgemm
 end
 
 function _LeftDgemm(bits, nb, M; kres=nb)                 # kres: longest column block whose residues are kept
-    cp = _CrtParams(bits, M); nm = length(cp.p); nt = Threads.nthreads()
+    cp = _crt_params(bits, M); nm = length(cp.p); nt = Threads.nthreads()
     _LeftDgemm(cp, _calloc_array(Float64, M, nb, nm), Array{Float64,3}[], [_CrtTmp(cp, bits) for _ in 1:nt],
                [_ResTmp(cp, kres) for _ in 1:nt])
 end
@@ -176,7 +191,7 @@ end
 function _LeftIfma(bits, nb, M)
     has_ifma() || throw(ArgumentError("this CPU has no AVX-512 IFMA (use ifma = false)"))
     nb % 16 == 0 || throw(ArgumentError("the IFMA path needs nb to be a multiple of 16"))
-    cp = _IfmaParams(bits, M); nm = length(cp.p)
+    cp = _ifma_params(bits, M); nm = length(cp.p)
     T = cld(M, 16)
     _LeftIfma(cp, _calloc_array(UInt64, M + _IF_PAD + _IF_GOFF, nb + 8, nm), _calloc_array(UInt64, M + _IF_PAD + _IF_GOFF, nb + 8, nm),
               [_calloc_array(UInt64, 16, 16t, nm) for t in 1:T], [_calloc_array(UInt64, 6 * M * cld(nb, 6)) for _ in 1:nm],
@@ -294,29 +309,35 @@ IFMA path. For each panel (width nb) the contribution of all previous columns is
 efficiency is set by nb). Inside the panel, sub-panels of width sw are processed left-looking: add the contribution of
 the earlier columns of the panel, reconstruct (once per element), factor in extended precision, and keep the residues.
 """
-function _chol_left_ifma!(A, eL, bk::_LeftIfma, nb; sw::Int=8, done::Int=0)
+function _chol_left_ifma!(A, eL, bk::_LeftIfma, nb; sw::Int=8, done::Int=0, times=nothing)
     M = size(A, 1); km = _IFMA_KMAX[]; nt = Threads.nthreads()
     nb < km || throw(ArgumentError("nb must be below $km"))
-    done > 0 && _ifma_res!(bk, A, done + 1, 1:done, view(eL, done+1:M), bk.cp)    # the given columns
+    done > 0 && _timed(times, :residues) do                                         # the given columns
+        _ifma_res!(bk, A, done + 1, 1:done, view(eL, done+1:M), bk.cp)
+    end
     for j1 in done+1:nb:M
         j2 = min(j1 + nb - 1, M)
         if j1 > 1
-            _ifma_prod!(bk, 1, j1 - 1, j1, j2, j1, M, j1, false)
-            _ifma_nterms(j1 - 1, km) + nb > km && _ifma_norm_region!(bk, j1, M, j1, j2, j1)
+            _timed(times, :products) do
+                _ifma_prod!(bk, 1, j1 - 1, j1, j2, j1, M, j1, false)
+                _ifma_nterms(j1 - 1, km) + nb > km && _ifma_norm_region!(bk, j1, M, j1, j2, j1)
+            end
         end
         for s1 in j1:sw:j2
             s2 = min(s1 + sw - 1, j2); w = s2 - s1 + 1; Mr = M - s1 + 1
-            s1 > j1 && _ifma_prod!(bk, j1, s1 - 1, s1, s2, s1, M, j1, j1 > 1)
+            s1 > j1 && _timed(times, :products_panel) do; _ifma_prod!(bk, j1, s1 - 1, s1, s2, s1, M, j1, j1 > 1); end
             if s1 > 1
                 ev = view(eL, s1:M)
                 njobs = sum(j -> cld(Mr - j + 1, _CRT_RB), 1:w)
                 next = Threads.Atomic{Int}(1)
-                @sync for slot in 1:min(nt, njobs)
-                    Threads.@spawn _ifma_recon_worker!(bk, A, ev, slot, next, w, Mr, s1 - 1, s1 - j1 + _IF_GOFF, s1 - j1)
+                _timed(times, :reconstruction) do
+                    @sync for slot in 1:min(nt, njobs)
+                        Threads.@spawn _ifma_recon_worker!(bk, A, ev, slot, next, w, Mr, s1 - 1, s1 - j1 + _IF_GOFF, s1 - j1)
+                    end
                 end
             end
-            _chol_panel!(A, s1, s2, M; leaf=sw) || return false
-            s2 < M && _ifma_res!(bk, A, s2 + 1, s1:s2, view(eL, s2+1:M), bk.cp)
+            _timed(() -> _chol_panel!(A, s1, s2, M; leaf=sw), times, :panel) || return false
+            s2 < M && _timed(times, :residues) do; _ifma_res!(bk, A, s2 + 1, s1:s2, view(eL, s2+1:M), bk.cp); end
         end
     end
     true
