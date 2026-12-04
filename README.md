@@ -73,54 +73,71 @@ and `svd_refine` are complete and tested for accuracy but not tuned further. Kno
 
 ## Benchmarks: Cholesky
 
-Time of one factorization of S = XᵀX/M + I (random X) on 2 × Intel Xeon Gold 6338 (Ice Lake, with AVX-512 IFMA),
-Julia 1.12.6, 8 threads; the standard library's generic `cholesky!` runs on one thread. The machine is shared, so the
-timings vary with its load. "≈" marks estimates, scaled as M³ from the largest size measured, not measurements.
+Time of one factorization of a dense symmetric positive definite matrix (S = 2I + R, R random) on 2 × Intel Xeon
+Gold 6338 (Ice Lake, with AVX-512 IFMA), Julia 1.12.6, 8 threads; the standard library's generic `cholesky!` runs on
+one thread. The machine is shared, so the timings vary with its load. "≈" marks estimates, scaled as M³ from the
+largest size measured, not measurements.
 
 - `chol_lower!`: unblocked, element-wise operations (allocation-free MPFR for `BigFloat`), threaded over columns.
 - `chol_lower_crt_left!`: left-looking with Ozaki scheme II, residue products by AVX-512 IFMA; the "FP64 dgemm path"
-  (`ifma=false`) is what runs on CPUs without IFMA.
+  (`ifma=false`) is what runs on CPUs without IFMA and gives the same result.
 
 **BigFloat 256 bits**
 
 | M | `cholesky!` (stdlib, 1 thread) | `chol_lower!` (unblocked) | `chol_lower_crt_left!` | same, FP64 dgemm path | unblocked / left-looking |
 |---:|---:|---:|---:|---:|---:|
-| 10 | 93 µs | 83 µs | 499 µs | 208 µs | 0.17 |
-| 100 | 43.7 ms | 27.3 ms | 6.8 ms | 11.5 ms | 4 |
-| 500 | 5.9 s | 973 ms | 78.8 ms | 84.9 ms | 12 |
-| 1000 | ≈ 47.2 s | 7.1 s | 202 ms | 289 ms | 35 |
-| 2000 | ≈ 6.3 min | ≈ 56.8 s | 833 ms | 1.28 s | ≈ 68 |
-| 4000 | ≈ 50 min | ≈ 7.6 min | 4.65 s | 6.43 s | ≈ 98 |
-| 8000 | ≈ 6.7 h | ≈ 61 min | 21.3 s | 31.9 s | ≈ 171 |
+| 10 | 108 µs | 95 µs | 374 µs | 361 µs | 0.25 |
+| 100 | 36.1 ms | 25.8 ms | 6.3 ms | 6.39 ms | 4.1 |
+| 500 | 5.37 s | 855 ms | 84.5 ms | 98.8 ms | 10 |
+| 1000 | ≈ 43 s | 7.72 s | 234 ms | 334 ms | 33 |
+| 2000 | ≈ 5.7 min | ≈ 61.8 s | 839 ms | 1.13 s | ≈ 74 |
+| 4000 | ≈ 46 min | ≈ 8.2 min | 3.3 s | 5.32 s | ≈ 150 |
+| 8000 | ≈ 6.1 h | ≈ 66 min | 16.6 s | 21.6 s | ≈ 238 |
+| 20000 | ≈ 3.98 d | ≈ 17 h | 4.2 min | 4 min | ≈ 246 |
 
 **BigFloat 320 bits**
 
 | M | `cholesky!` (stdlib, 1 thread) | `chol_lower!` (unblocked) | `chol_lower_crt_left!` | same, FP64 dgemm path | unblocked / left-looking |
 |---:|---:|---:|---:|---:|---:|
-| 10 | 83 µs | 68 µs | 450 µs | 320 µs | 0.15 |
-| 100 | 38.4 ms | 28.8 ms | 9.94 ms | 13.9 ms | 2.9 |
-| 500 | 7.41 s | 1.06 s | 124 ms | 122 ms | 8.5 |
-| 1000 | ≈ 59.2 s | 7.15 s | 307 ms | 429 ms | 23 |
-| 2000 | ≈ 7.9 min | ≈ 57.2 s | 1.06 s | 1.57 s | ≈ 54 |
-| 4000 | ≈ 63 min | ≈ 7.6 min | 4.68 s | 8.46 s | ≈ 98 |
-| 8000 | ≈ 8.4 h | ≈ 61 min | 25.7 s | 35.4 s | ≈ 142 |
+| 10 | 112 µs | 87 µs | 447 µs | 427 µs | 0.19 |
+| 100 | 41 ms | 32.8 ms | 7.47 ms | 6.82 ms | 4.4 |
+| 500 | 6.64 s | 1 s | 96.6 ms | 100 ms | 10 |
+| 1000 | ≈ 53.1 s | 8.07 s | 288 ms | 358 ms | 28 |
+| 2000 | ≈ 7.1 min | ≈ 64.5 s | 987 ms | 1.27 s | ≈ 65 |
+| 4000 | ≈ 57 min | ≈ 8.6 min | 4.07 s | 6.59 s | ≈ 127 |
+| 8000 | ≈ 7.6 h | ≈ 69 min | 22 s | 30.6 s | ≈ 188 |
+| 20000 | ≈ 4.92 d | ≈ 18 h | 4.8 min | 6.9 min | ≈ 223 |
+
+**BigFloat 500 bits**
+
+| M | `cholesky!` (stdlib, 1 thread) | `chol_lower!` (unblocked) | `chol_lower_crt_left!` | same, FP64 dgemm path | unblocked / left-looking |
+|---:|---:|---:|---:|---:|---:|
+| 10 | 107 µs | 70 µs | 552 µs | 567 µs | 0.13 |
+| 100 | 49.8 ms | 28.8 ms | 12.2 ms | 11.7 ms | 2.4 |
+| 500 | 8.82 s | 896 ms | 135 ms | 147 ms | 6.6 |
+| 1000 | ≈ 70.5 s | 8.4 s | 351 ms | 483 ms | 24 |
+| 2000 | ≈ 9.4 min | ≈ 67.2 s | 1.22 s | 1.97 s | ≈ 55 |
+| 4000 | ≈ 75 min | ≈ 9 min | 5.77 s | 8.88 s | ≈ 93 |
+| 8000 | ≈ 10 h | ≈ 72 min | 30.5 s | 50.4 s | ≈ 141 |
+| 20000 | ≈ 6.53 d | ≈ 19 h | 7.8 min | 11 min | ≈ 144 |
 
 **Float64x4**
 
 | M | `cholesky!` (stdlib, 1 thread) | `chol_lower!` (unblocked) | `chol_lower_crt_left!` | same, FP64 dgemm path | unblocked / left-looking |
 |---:|---:|---:|---:|---:|---:|
-| 10 | 60 µs | 29 µs | 358 µs | 243 µs | 0.081 |
-| 100 | 14.7 ms | 14.9 ms | 5.8 ms | 8.69 ms | 2.6 |
-| 500 | 1.91 s | 655 ms | 76.8 ms | 84.3 ms | 8.5 |
-| 1000 | 16.9 s | 3.54 s | 203 ms | 292 ms | 17 |
-| 2000 | ≈ 2.3 min | ≈ 28.3 s | 674 ms | 1.07 s | ≈ 42 |
-| 4000 | ≈ 18 min | ≈ 3.8 min | 3.29 s | 5.53 s | ≈ 69 |
-| 8000 | ≈ 2.4 h | ≈ 30 min | 19.2 s | 28.1 s | ≈ 94 |
+| 10 | 65 µs | 51 µs | 359 µs | 428 µs | 0.14 |
+| 100 | 13.7 ms | 17.9 ms | 5.32 ms | 5.03 ms | 3.4 |
+| 500 | 1.6 s | 540 ms | 64.1 ms | 67.8 ms | 8.4 |
+| 1000 | 12 s | 3.71 s | 176 ms | 232 ms | 21 |
+| 2000 | ≈ 96.3 s | ≈ 29.6 s | 680 ms | 989 ms | ≈ 44 |
+| 4000 | ≈ 13 min | ≈ 4 min | 3.02 s | 5.03 s | ≈ 79 |
+| 8000 | ≈ 103 min | ≈ 32 min | 17 s | 22.7 s | ≈ 111 |
+| 20000 | ≈ 27 h | ≈ 8.2 h | 3.4 min | 4.5 min | ≈ 147 |
 
-Below M ≈ 50 the unblocked `chol_lower!` is fastest, and near M = 500 the right-looking `chol_lower_ozaki!`, which
-takes 34–52 s at M = 8000.
-The Japanese page [`benchmark/README.ja.md`](benchmark/README.ja.md) has all sizes, the right-looking version, the
-time of each phase and of single operations; the scripts are `benchmark/cholesky.jl` and `benchmark/kernels.jl`.
+Below M ≈ 50 the unblocked `chol_lower!` is fastest, and near M = 500 the right-looking `chol_lower_ozaki!` is about
+as fast as the left-looking one; at M = 8000 it takes 35–79 s. The Japanese page
+[`benchmark/README.ja.md`](benchmark/README.ja.md) has all sizes, the right-looking version, the time of each phase
+and of single operations; the scripts are `benchmark/cholesky.jl` and `benchmark/kernels.jl`.
 
 ## Development
 

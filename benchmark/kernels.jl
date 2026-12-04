@@ -22,7 +22,7 @@ line(name, v, unit="ns") = (@printf("KERNEL %-58s %8.1f %s\n", name, v, unit); f
 
 function main()
     N = 2000
-    for bits in (256, 320, 640)
+    for bits in (256, 320, 500, 640)
         setprecision(BigFloat, bits) do
             x = [rand(BigFloat) for _ in 1:N]; y = [rand(BigFloat) for _ in 1:N]; z = [rand(BigFloat) for _ in 1:N]
             t = BigFloat(0); q = rand(BigFloat) + 1
@@ -37,7 +37,8 @@ function main()
     line("Float64x4: c ← a / q", timeit(m_div, N, a, Float64x4(1.37), c; reps=1000))
 
     K = 4096
-    for (name, U, bits) in (("BigFloat 256", BigFloat, 256), ("BigFloat 320", BigFloat, 320), ("Float64x4", Float64x4, 212))
+    for (name, U, bits) in (("BigFloat 256", BigFloat, 256), ("BigFloat 320", BigFloat, 320), ("BigFloat 500", BigFloat, 500),
+                            ("Float64x4", Float64x4, 212))
         setprecision(BigFloat, max(bits, 256)) do
             line("$name: constants of Ozaki scheme II (primes, tables; cached after the first call)",
                  timeit(() -> HP._CrtParams(bits, K), 1; reps=3) / 1e6, "ms")
