@@ -22,7 +22,7 @@ line(name, v, unit="ns") = (@printf("KERNEL %-58s %8.1f %s\n", name, v, unit); f
 
 function main()
     N = 2000
-    for bits in (320, 640)
+    for bits in (256, 320, 640)
         setprecision(BigFloat, bits) do
             x = [rand(BigFloat) for _ in 1:N]; y = [rand(BigFloat) for _ in 1:N]; z = [rand(BigFloat) for _ in 1:N]
             t = BigFloat(0); q = rand(BigFloat) + 1
@@ -37,8 +37,10 @@ function main()
     line("Float64x4: c ← a / q", timeit(m_div, N, a, Float64x4(1.37), c; reps=1000))
 
     K = 4096
-    for (name, U, bits) in (("BigFloat 320", BigFloat, 320), ("Float64x4", Float64x4, 212))
-        setprecision(BigFloat, 320) do
+    for (name, U, bits) in (("BigFloat 256", BigFloat, 256), ("BigFloat 320", BigFloat, 320), ("Float64x4", Float64x4, 212))
+        setprecision(BigFloat, max(bits, 256)) do
+            line("$name: constants of Ozaki scheme II (primes, tables; cached after the first call)",
+                 timeit(() -> HP._CrtParams(bits, K), 1; reps=3) / 1e6, "ms")
             # residues for the Float64 dgemm path (primes < 2^23)
             cp = HP._CrtParams(bits, K); nm = length(cp.p)
             A = U.(randn(256, 64)); F = zeros(64, 256, nm); e = zeros(Int, 256); rts = [HP._ResTmp(cp, 64)]
@@ -54,12 +56,12 @@ function main()
             for r in 1:64, m in 1:nm; tmp.zb[r, m] = rand(0:Int(cp.p[m]) - 1); end
             C = U === BigFloat ? reshape([rand(BigFloat) for _ in 1:64], 64, 1) : reshape([Float64x4(rand(BigFloat)) for _ in 1:64], 64, 1)
             ee = zeros(Int, 64); zb0 = copy(tmp.zb)
-            line("$name: reconstruction, dgemm path, per element", timeit(() -> (tmp.zb .= zb0; HP._crt_sub_block!(C, 0, 1, 64, ee, 0, cp, tmp)), 64; reps=200))
+            line("$name: reconstruction and subtraction from A, dgemm path, per element", timeit(() -> (tmp.zb .= zb0; HP._crt_sub_block!(C, 0, 1, 64, ee, 0, cp, tmp)), 64; reps=200))
             has_ifma() || return
             ip = HP._IfmaParams(bits, K); ni = length(ip.p)
             it = HP._IfmaTmp(ip, bits)
             Gl = [rand(UInt64) >> 12 for _ in 1:64, _ in 1:1, _ in 1:ni]; Gh = [rand(UInt64) >> 12 for _ in 1:64, _ in 1:1, _ in 1:ni]
-            line("$name: reconstruction, IFMA path ($ni primes), per element", timeit(() -> HP._ifma_sub_block!(C, 0, 1, 64, ee, 0, ip, it, Gl, Gh, 0, 1), 64; reps=200))
+            line("$name: reconstruction and subtraction from A, IFMA path ($ni primes), per element", timeit(() -> HP._ifma_sub_block!(C, 0, 1, 64, ee, 0, ip, it, Gl, Gh, 0, 1), 64; reps=200))
             # IFMA kernel: 16 × 6 tile, K terms
             pA = rand(UInt64(0):UInt64(2)^51, 16 * 1024); pB = rand(UInt64(0):UInt64(2)^51, 6 * 1024)
             Gl2 = zeros(UInt64, 16, 6); Gh2 = zeros(UInt64, 16, 6)
@@ -67,11 +69,10 @@ function main()
             line("$name: residue product (IFMA kernel), multiply-adds per second per prime", 16 * 6 * 1024 / tk, "G/s")
             line("$name: residue product (IFMA, $ni primes), per output element and inner index", tk * ni / (16 * 6 * 1024))
             # IFMA residues of a column block (the left-looking Cholesky stores these)
-            bk = HP._LeftIfma(bits, 16, 64); bp = bk.cp            # the residues use the constants of bk
+            bk = (LT = [zeros(UInt64, 16, 16t, ni) for t in 1:4],)  # residue tiles of rows 1:64
             L = U === BigFloat ? [rand(BigFloat) for _ in 1:64, _ in 1:64] : [Float64x4(rand(BigFloat)) for _ in 1:64, _ in 1:64]
-            line("$name: residues, IFMA path ($(length(bp.p)) primes), per element",
-                 timeit(() -> HP._ifma_res_rows!(bk, L, 49, 1:16, fill(1, 16), bp, 1:16, zeros(UInt64, bp.n52)), 16 * 16; reps=200))
-            HP._free!(bk)
+            line("$name: residues, IFMA path ($ni primes), per element",
+                 timeit(() -> HP._ifma_res_rows!(bk, L, 49, 1:16, fill(1, 16), ip, 1:16, zeros(UInt64, ip.n52)), 16 * 16; reps=200))
         end
     end
 end
