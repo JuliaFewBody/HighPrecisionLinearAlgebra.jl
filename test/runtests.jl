@@ -496,3 +496,21 @@ end
         @test !has_ifma() || !chol_lower_crt_left!(fresh(H2); nb=64, ifma=true)
     end
 end
+
+@testset "inverse" begin
+    for (U, n, tol) in ((BigFloat, 80, 1e-85), (Float64x4, 80, 1e-55))
+        U === BigFloat && setprecision(BigFloat, 320)
+        A = U.(randn(n, n)) + 4I
+        X = inv_ozaki(A)
+        @test fro(A * X - I) <= tol
+        S = A' * A
+        Xs = inv_ozaki(S; posdef=true)
+        @test fro(S * Xs - I) <= 100tol
+        @test fro(Xs - Xs') <= 100tol
+    end
+    setprecision(BigFloat, 320) do
+        A = BigFloat.(randn(20, 20)); A[:, 3] .= 0
+        @test_throws SingularException inv_ozaki(A)
+        @test_throws PosDefException inv_ozaki(-Matrix{BigFloat}(I, 20, 20); posdef=true)
+    end
+end

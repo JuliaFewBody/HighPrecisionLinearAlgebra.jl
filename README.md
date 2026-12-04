@@ -23,7 +23,7 @@ Parallel dense linear algebra in extended precision (`BigFloat`, and `Float64x2`
 |---|---|
 | Matrix products | `gemm_ozaki!`, `mul_ozaki`, `gemm_mt!` |
 | Cholesky | `chol_lower_ozaki!`, `chol_lower_crt_left!`, `chol_lower_ozaki_ooc!`, `chol_lower!`, `chol_lower_persist!` |
-| LU and QR | `lu_ozaki!`, `lu_solve!`, `qr_ozaki!`, `qr_mulQ!`, `qr_Q` |
+| LU, QR and inverse | `lu_ozaki!`, `lu_solve!`, `qr_ozaki!`, `qr_mulQ!`, `qr_Q`, `inv_ozaki` |
 | Triangular solves | `llt_solve!`, `lt_solve!`, `ltri_solve!`, `trsm_lower_ozaki!`, `trsm_lower_unit!`, `trsm_upper!` |
 | Eigenvalues | `eigen_refine` (A x = λ x and A x = λ B x), `lowest_eig_si` (lowest eigenpair of H x = E S x), `eigen_mt`, `eigen_proj` |
 | Singular values | `svd_refine` |
@@ -76,6 +76,23 @@ git clone https://github.com/JuliaFewBody/HighPrecisionLinearAlgebra.jl.git
 cd HighPrecisionLinearAlgebra.jl
 julia --project=. --startup-file=no -e "using Pkg; Pkg.test()"
 ```
+
+## Code layout
+
+The source is split into layers. Each file uses only names defined in itself or in files included before it
+(the include order in `src/HighPrecisionLinearAlgebra.jl`), so any part can be read, replaced or tuned together with
+the layers below it only.
+
+| Layer | Files | Contents |
+|---|---|---|
+| core | `numbers.jl`, `threads.jl`, `fileio.jl`, `storage.jl`, `disk.jl` | in-place MPFR operations and element access, thread and memory helpers, `SymPacked`/`PackedMatrix`, matrices on disk |
+| ozaki | `slices.jl`, `residues.jl`, `reconstruct.jl`, `ifma.jl` | the Ozaki scheme as separate parts: integer slices; residues modulo primes → products of residues → reconstruction; AVX-512 IFMA kernels |
+| products | `syrk.jl`, `gemm.jl`, `symmetric.jl` | symmetric trailing updates, `gemm_ozaki!`/`mul_ozaki`, `symv!` and other symmetric operations |
+| factor | `triangular.jl`, `cholesky.jl`, `cholesky_left.jl`, `cholesky_ooc.jl`, `lu.jl`, `qr.jl`, `inverse.jl` | triangular solves, Cholesky (right-looking, left-looking, out-of-core), LU, QR, inverse |
+| eigen | `eigen_mt.jl`, `lowest.jl`, `refine.jl` | threaded direct eigensolver, lowest eigenpair by inverse iteration, Ogita–Aishima refinement |
+
+For example, the residue products are plain `BLAS.gemm!` calls on Float64 arrays of residues (`ozaki/residues.jl`
+documents the layout), so another product kernel (GPU, INT8) only needs to fill the same arrays.
 
 ## Acknowledgments
 

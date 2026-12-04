@@ -9,7 +9,7 @@ Ogita–Aishima iterations. Extended-precision inner loops use in-place MPFR ope
 - Products: `gemm_ozaki!`, `mul_ozaki`, `gemm_mt!`
 - Cholesky: `chol_lower!`, `chol_lower_persist!`, `chol_lower_ozaki!`, `chol_lower_crt_left!`, `chol_lower_ozaki_ooc!`;
   solves `llt_solve!`, `lt_solve!`, `ltri_solve!`, `trsm_lower_ozaki!`
-- LU and QR: `lu_ozaki!`, `lu_solve!`, `trsm_lower_unit!`, `trsm_upper!`, `qr_ozaki!`, `qr_mulQ!`, `qr_Q`
+- LU, QR and inverse: `lu_ozaki!`, `lu_solve!`, `inv_ozaki`, `trsm_lower_unit!`, `trsm_upper!`, `qr_ozaki!`, `qr_mulQ!`, `qr_Q`
 - Eigenvalues: `eigen_refine`, `lowest_eig_si` (lowest pair of H x = E S x by shifted inverse iteration), `eigen_mt`, `eigen_proj`
 - Singular values: `svd_refine`
 - Storage: `SymPacked` (packed symmetric BigFloat, about 1/3 of the memory, optionally on disk: `spill!`), `PackedMatrix`
@@ -40,13 +40,14 @@ include("ozaki/ifma.jl")
 include("products/syrk.jl")
 include("products/gemm.jl")
 include("products/symmetric.jl")
-# factor: triangular solves, Cholesky, LU, QR
+# factor: triangular solves, Cholesky, LU, QR, inverse
 include("factor/triangular.jl")
 include("factor/cholesky.jl")
 include("factor/cholesky_left.jl")
 include("factor/cholesky_ooc.jl")
 include("factor/lu.jl")
 include("factor/qr.jl")
+include("factor/inverse.jl")
 # eigen: eigensolvers
 include("eigen/eigen_mt.jl")
 include("eigen/lowest.jl")
@@ -54,7 +55,7 @@ include("eigen/refine.jl")
 
 export chol_lower!, chol_lower_persist!, chol_lower_ozaki!, llt_solve!, lt_solve!, ltri_solve!, trsm_lower_ozaki!, copy_leading!
 export chol_lower_crt_left!, has_ifma, chol_lower_ozaki_ooc!, spill!, spilled, release_pages!, evict!
-export gemm_ozaki!, gemm_mt!, mul_ozaki, lu_ozaki!, lu_solve!, trsm_lower_unit!, trsm_upper!, qr_ozaki!, qr_mulQ!, qr_Q, eigen_refine, svd_refine
+export gemm_ozaki!, gemm_mt!, mul_ozaki, lu_ozaki!, lu_solve!, trsm_lower_unit!, trsm_upper!, inv_ozaki, qr_ozaki!, qr_mulQ!, qr_Q, eigen_refine, svd_refine
 export eigen_mt, eigen_proj, xtHx_mt
 export lowest_eig_si, shifted_lower, shifted_lower!, add_lowrank_lower!
 export SymPacked, PackedMatrix, sympacked_elbytes, symv!, diagonal_scale!, fresh, release_task_refs
