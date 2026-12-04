@@ -1,5 +1,5 @@
-# Triangular solves: L X = B (`ltri_solve!`), L Lᵀ x = b (`llt_solve!`), Lᵀ x = b (`lt_solve!`), and the blocked
-# L⁻¹ Y with Ozaki products (`trsm_lower_ozaki!`). A factor on disk is read ahead in column order.
+# Triangular solves: L X = B (`ltri_solve!`), L Lᵀ x = b (`llt_solve!`), Lᵀ x = b (`lt_solve!`), and the recursive
+# L⁻¹ Y with residue products (`trsm_lower_ozaki!`). A factor on disk is read ahead in column order.
 
 "Solve L X = B column by column, overwriting B."
 function ltri_solve!(B::AbstractMatrix{T}, L::AbstractMatrix{T}) where {T}
@@ -123,48 +123,34 @@ end
 end
 
 """
-    trsm_lower_ozaki!(Y, L; nb=128, blas_threads) -> Y
+    trsm_lower_ozaki!(Y, L; leaf=32) -> Y
 
-Y ← L⁻¹Y (L lower triangular) by row panels: subtract the solved panels with slice dgemms, then solve the diagonal
-block in extended precision. Each solved panel is sliced once and kept.
+Y ← L⁻¹Y (L lower triangular, its upper triangle is not read). Recursive: with L = [L₁₁ 0; L₂₁ L₂₂] and Y = [Y₁; Y₂],
+Y₁ ← L₁₁⁻¹Y₁, Y₂ −= L₂₁Y₁ (a residue product, `gemm_ozaki!`), Y₂ ← L₂₂⁻¹Y₂. Blocks of at most `leaf` rows are solved
+in extended precision, the columns of Y in parallel. Element types other than BigFloat and MultiFloat use `ltri_solve!`.
 """
-function trsm_lower_ozaki!(Y::AbstractMatrix{T}, L::AbstractMatrix{T}; nb::Int=128, blas_threads::Int=_oz_blas_threads()) where {T}
-    _with_blas_threads(() -> _trsm_lower_ozaki!(Y, L, nb), blas_threads)
+function trsm_lower_ozaki!(Y::AbstractMatrix{T}, L::AbstractMatrix{T}; leaf::Int=32) where {T}
+    M = size(Y, 1)
+    size(L, 1) == M || throw(DimensionMismatch("L has $(size(L, 1)) rows, Y has $M"))
+    T === BigFloat || T <: MultiFloat || return ltri_solve!(Y, L)
+    M == 0 || _trsm_rec!(Y, L, 1, M, max(leaf, 1))
+    Y
 end
 
-function _trsm_lower_ozaki!(Y::AbstractMatrix{T}, L::AbstractMatrix{T}, nb::Int) where {T}
-    M, N = size(Y)
-    β, NS = oz_params(_nbits(L), nb)
-    npan = cld(M, nb)
-    RY = Vector{Matrix{Float64}}(undef, npan)
-    eY = [zeros(Int, N) for _ in 1:npan]
-    FL = zeros(NS * nb, nb)
-    G = [zeros(nb, N) for _ in 1:NS]
-    nt = Threads.nthreads()
-    for p in 1:npan
-        k1 = (p - 1) * nb + 1; k2 = min(k1 + nb - 1, M); w = k2 - k1 + 1
-        for q in 1:p-1
-            c1 = (q - 1) * nb + 1; c2 = min(c1 + nb - 1, M); K = c2 - c1 + 1
-            eL = zeros(Int, w)
-            ozaki_slice!(FL, nothing, eL, _transpose_block(L, k1:k2, c1:c2), K, NS, β)
-            ozaki_gemms!(G, FL, RY[q], K, w, N, NS)
-            eq = eY[q]
-            @sync for t in 1:min(nt, N)
-                Threads.@spawn begin
-                    tmp = _ozaki_tmp(T, β, NS)
-                    for j in t:nt:N, i in 1:w
-                        _ozaki_sub!(Y, k1 + i - 1, j, G, i, j, eL[i], eq[j], NS, β, tmp)
-                    end
-                end
-            end
+function _trsm_rec!(Y, L, k1, k2, leaf)
+    if k2 - k1 + 1 <= leaf
+        N = size(Y, 2)
+        if Threads.nthreads() == 1 || N == 1
+            for j in 1:N; _diag_block_solve!(Y, L, k1, k2, j); end
+        else
+            Threads.@threads for j in 1:N; _diag_block_solve!(Y, L, k1, k2, j); end
         end
-        Threads.@threads for j in 1:N
-            _diag_block_solve!(Y, L, k1, k2, j)
-        end
-        RY[p] = zeros(NS * w, N)
-        ozaki_slice!(zeros(NS * w, N), RY[p], eY[p], view(Y, k1:k2, 1:N), w, NS, β)
+        return nothing
     end
-    Y
+    m = (k1 + k2) ÷ 2
+    _trsm_rec!(Y, L, k1, m, leaf)
+    _gemm!(view(Y, m+1:k2, :), view(L, m+1:k2, k1:m), view(Y, k1:m, :); sub=true)
+    _trsm_rec!(Y, L, m + 1, k2, leaf)
 end
 
 "Forward substitution of the diagonal block: Y[k1:k2, j] ← L[k1:k2, k1:k2]⁻¹ Y[k1:k2, j]."

@@ -102,7 +102,7 @@ _nfields(::Type{MultiFloat{Float64,N}}) where {N} = cld(53N + 12, 53)
     ldexp(Float64(pos >= 0 ? _getbits(d, n, pos, 53) : _getbits(d, n, 0, 53 + pos)), max(pos, 0) + sc)
 end
 
-function _crt_store!(A::AbstractMatrix{MultiFloat{Float64,N}}, r0, c, nr, e, fj, cp::_CrtParams, tmp::_CrtTmp, ai, cyv, nl, top) where {N}
+function _crt_store!(A::AbstractMatrix{MultiFloat{Float64,N}}, r0, c, nr, e, fj, cp, tmp, ai, cyv, nl, top) where {N}   # cp has B; tmp has big
     T = MultiFloat{Float64,N}; d = tmp.big.d
     @inbounds for i in 1:nr
         e[i] == typemin(Int) && continue

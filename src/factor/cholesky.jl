@@ -88,11 +88,11 @@ function _persist_worker!(A::AbstractMatrix, M::Int, t::Int, nt::Int, bar::_Barr
 end
 
 """
-    chol_lower_ozaki!(A; nb, leaf=16, ozmin=16, blas_threads, scheme=:auto, wc=128, done=0, split=0) -> Bool
+    chol_lower_ozaki!(A; nb=256, leaf=16, ozmin=16, wc=128, done=0, split=0) -> Bool
 
 Right-looking blocked Cholesky that overwrites the lower triangle with L (same contract as `chol_lower!`).
-The trailing update A[lo:M, lo:M] −= L_p L_pᵀ is done with dgemms: `scheme=:crt` (default for BigFloat and MultiFloat) uses
-residues modulo primes and the Chinese remainder theorem (crt.jl); `:slice` uses integer slices.
+For BigFloat and MultiFloat the trailing update A[lo:M, lo:M] −= L_p L_pᵀ is a residue product (one dgemm per prime,
+Chinese remainder reconstruction); other element types use the same blocking with extended-precision updates.
 Each panel of width nb is split recursively; inner updates of width ≥ ozmin also use dgemms, narrower ones run in
 extended precision in parallel row blocks. Only the leaf diagonal blocks (width leaf) are serial.
 `wc` is the number of columns per residue update (the result does not depend on it).
@@ -101,18 +101,16 @@ Restart (`done = m`): if the leading m×m block holds the factor of A's leading 
 leaf, ozmin) and rows m+1:M are untouched, only the rest is factored; the work is ∝ M³ − m³. The result is
 bit-identical to `chol_lower_ozaki!(A; split=m)` on the whole matrix (panels do not cross column m).
 """
-function chol_lower_ozaki!(A::AbstractMatrix{T}; nb::Union{Nothing,Int}=nothing, leaf::Int=16, ozmin::Int=16,
-                           blas_threads::Int=_oz_blas_threads(), scheme::Symbol=:auto, wc::Int=128,
+function chol_lower_ozaki!(A::AbstractMatrix{T}; nb::Int=256, leaf::Int=16, ozmin::Int=16, wc::Int=128,
                            done::Int=0, split::Int=0) where {T}
     M = size(A, 1)
     0 <= done <= M || throw(ArgumentError("done must be in 0:M"))
     done == M && return true
     brk = max(done, split)
-    crt = scheme === :crt || (scheme === :auto && (T === BigFloat || T <: MultiFloat))
-    nb = max(1, min(something(nb, crt ? 256 : 128), M))
-    ws = crt ? _CrtWS(_nbits(A), nb, M; wc=wc) : _OzWS(_nbits(A), nb, M)
+    nb = max(1, min(nb, M))
+    ws = T === BigFloat || T <: MultiFloat ? _CrtWS(_nbits(A), nb, M; wc=wc) : nothing
     try
-        _with_blas_threads(crt ? 1 : blas_threads) do         # the residue scheme runs one dgemm per prime in Julia tasks
+        _with_blas_threads(1) do                  # the residue scheme runs one dgemm per prime in Julia tasks
             k1 = 1
             while k1 <= M
                 k2 = min(k1 + nb - 1, M)
@@ -123,13 +121,14 @@ function chol_lower_ozaki!(A::AbstractMatrix{T}; nb::Union{Nothing,Int}=nothing,
                     ok = _chol_panel!(A, k1, k2, M; leaf, ws, ozmin)
                 end
                 ok || return false
-                k2 < M && _ozaki_syrk!(A, k2 + 1, M - k2, k1:k2, ws; rlo=max(k2 + 1, done + 1))
+                k2 < M && ws !== nothing && _ozaki_syrk!(A, k2 + 1, M - k2, k1:k2, ws; rlo=max(k2 + 1, done + 1))
+                k2 < M && ws === nothing && _par_rows(rows -> _panel_upd!(A, rows, k2+1, M, k1, k2), max(k2 + 1, done + 1):M, (M - k2) * (k2 - k1 + 1))
                 k1 = k2 + 1
             end
             true
         end
     finally
-        _free!(ws)
+        ws === nothing || _free!(ws)
     end
 end
 

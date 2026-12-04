@@ -123,16 +123,19 @@ so the total differs from round(x 2^{B−e}) by at most N/2), and its 16-bit dig
 digit slots; the residues are then one small dgemm per row, as for MPFR (|slot| < N·2^16, sums < 2^45 are exact).
 """
 function _gres_rows!(F, e, get::G, rows, K, cp::_CrtParams, rt::_ResTmp, ::Val{true}, fixed::Bool) where {G}
-    fixed && throw(ArgumentError("fixed scales are not implemented for MultiFloat"))
     nm = length(cp.p); B = cp.B; nin = cp.nin
     PC = view(rt.PC, 1:K, :); R = view(rt.R, 1:K, :)
     @inbounds for i in rows
-        ei = typemin(Int)
-        for k in 1:K
-            x0 = get(i, k)._limbs[1]
-            iszero(x0) || isfinite(x0) && (ex = exponent(x0) + 2; ex > ei && (ei = ex))
+        if fixed
+            ei = e[i]
+        else
+            ei = typemin(Int)
+            for k in 1:K
+                x0 = get(i, k)._limbs[1]
+                iszero(x0) || isfinite(x0) && (ex = exponent(x0) + 2; ex > ei && (ei = ex))
+            end
+            e[i] = ei
         end
-        e[i] = ei
         if ei == typemin(Int)
             for m in 1:nm, k in 1:K; F[k, i, m] = 0.0; end
             continue

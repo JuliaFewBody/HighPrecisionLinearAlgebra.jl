@@ -1,50 +1,5 @@
-# Symmetric trailing updates A[i, c] −= Σ_{p∈P} A[i,p] A[c,p] (i ≥ c) with the Ozaki scheme, used by the Cholesky
-# factorizations: the slice scheme (`_OzWS`) and the residue scheme (`_CrtWS`), each with its workspace.
-
-"Workspace of the slice scheme (slices F, R, scales e, integer sums G_d)."
-struct _OzWS
-    β::Int
-    NS::Int
-    F::Matrix{Float64}
-    R::Matrix{Float64}
-    e::Vector{Int}
-    G::Vector{Matrix{Float64}}
-end
-
-function _OzWS(bits::Int, nb::Int, M::Int)
-    β, NS = oz_params(bits, nb)
-    _OzWS(β, NS, zeros(NS * nb, M), zeros(NS * nb, M), zeros(Int, M), [zeros(M, M) for _ in 1:NS])
-end
-
-"""
-A[i, c] −= Σ_{p∈P} A[i,p] A[c,p] for i ∈ max(lo, rlo):M, c ∈ lo:lo+w−1, i ≥ c, with slice dgemms.
-Rows lo:M are sliced once and their first w columns are reused as the B side.
-"""
-function _ozaki_syrk!(A::AbstractMatrix{T}, lo::Int, w::Int, P::UnitRange{Int}, ws::_OzWS; rlo::Int=lo) where {T}
-    M = size(A, 1); Mr = M - lo + 1; K = length(P); β = ws.β; NS = ws.NS
-    rl = max(rlo - lo + 1, 1); rl > Mr && return nothing
-    ozaki_slice!(ws.F, ws.R, ws.e, _transpose_block(A, lo:M, P), K, NS, β)
-    ozaki_gemms!(ws.G, ws.F, ws.R, K, Mr, w, NS; lower=true)
-    e = ws.e; G = ws.G; nt = Threads.nthreads(); c0 = lo - 1
-    if w >= 2nt                                   # column j has Mr − j + 1 rows, so deal columns round-robin
-        @sync for t in 1:nt
-            Threads.@spawn begin
-                tmp = _ozaki_tmp(T, β, NS)
-                for j in t:nt:w, i in max(j, rl):Mr
-                    _ozaki_sub!(A, c0 + i, c0 + j, G, i, j, e[i], e[j], NS, β, tmp)
-                end
-            end
-        end
-    else                                          # few columns: split the rows
-        _foreach_chunk(rl:Mr) do rows
-            tmp = _ozaki_tmp(T, β, NS)
-            for j in 1:w, i in max(j, first(rows)):last(rows)
-                _ozaki_sub!(A, c0 + i, c0 + j, G, i, j, e[i], e[j], NS, β, tmp)
-            end
-        end
-    end
-    nothing
-end
+# Symmetric trailing updates A[i, c] −= Σ_{p∈P} A[i,p] A[c,p] (i ≥ c) with the residue scheme (workspace `_CrtWS`),
+# used by the Cholesky factorizations.
 
 """
 Workspace of the residue Cholesky: input residues F[k, i, m], product residues G[i, j, m], column block width wc,

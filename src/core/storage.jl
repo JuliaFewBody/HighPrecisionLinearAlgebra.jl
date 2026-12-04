@@ -160,16 +160,6 @@ fresh(P::SymPacked) = copy(P)
 
 LinearAlgebra.tril!(P::SymPacked) = P
 
-_transpose_block(P::SymPacked, rows, cols) = PElem[_el(P, j, i) for i in cols, j in rows]
-
-function _transpose_block(A::AbstractMatrix{T}, rows, cols) where {T}
-    X = Matrix{T}(undef, length(cols), length(rows))
-    @inbounds for (jj, j) in enumerate(rows), (ii, i) in enumerate(cols)
-        X[ii, jj] = A[j, i]
-    end
-    X
-end
-
 """
     copy_leading!(A, L) -> A
 

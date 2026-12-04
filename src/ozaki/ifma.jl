@@ -94,6 +94,7 @@ struct _IfmaParams
     pwm::Matrix{UInt64}        # pwm[q, m] = 2^{16(q−1)}·2^64 mod p
     n52::Int                   # 52-bit limbs of an input integer
     pw52::Matrix{UInt64}       # pw52[l, m] = 2^{52(l−1)}·2^64 mod p
+    pw2::Matrix{UInt64}        # pw2[s+1, m] = 2^s·2^64 mod p (s = 0..B; MultiFloat inputs)
     c1::Vector{UInt64}         # reconstruction: (2^52·u_m)·2^64 mod p (weight of hi), u_m = (P/p_m)⁻¹ mod p_m
     c2::Vector{UInt64}         # u_m·2^64 mod p (weight of lo)
     n1::Vector{UInt64}         # reduction of (lo, hi): 2^52·2^64 mod p
@@ -126,7 +127,8 @@ function _IfmaParams(bits::Int, K::Int)
     pwm = [_mont(BigInt(2)^(_CRT_PIECE * (q - 1)), p) for q in 1:nin, p in ps]
     n52 = cld(B, 52)
     pw52 = [_mont(BigInt(2)^(52 * (l - 1)), p) for l in 1:n52, p in ps]
-    _IfmaParams(B, nin, ps, _mont_ninv.(ps), 1 ./ Float64.(ps), pwm, n52, pw52, c1, c2,
+    pw2 = [_mont(BigInt(2)^s, p) for s in 0:B, p in ps]
+    _IfmaParams(B, nin, ps, _mont_ninv.(ps), 1 ./ Float64.(ps), pwm, n52, pw52, pw2, c1, c2,
                 [_mont(BigInt(1) << 52, p) for p in ps], [_mont(1, p) for p in ps], C, nq)
 end
 
@@ -208,6 +210,33 @@ function _ifma_res_rows!(bk, A, lo, P::UnitRange{Int}, e, cp::_IfmaParams, rows,
                 end
                 r = _redc(a, cp.p[m], cp.ninv[m])
                 L[r16, pk, m] = (sg < 0 && r != 0) ? cp.p[m] - r : r
+            end
+        end
+    end
+    nothing
+end
+
+"""
+MultiFloat rows: each limb y is rounded to an integer t = round(y·2^{B−e}) on its own (as in `_gres!`), t = m·2^s with
+m < 2^53, and t mod p = REDC(m · (2^s·2^64 mod p)); the residues of the limbs are added modulo p.
+"""
+function _ifma_res_rows!(bk, A::AbstractMatrix{<:MultiFloat}, lo, P::UnitRange{Int}, e, cp::_IfmaParams, rows, lm::Vector{UInt64})
+    nm = length(cp.p); B = cp.B
+    @inbounds for ii in rows
+        i = lo + ii - 1; ei = e[ii]; L = bk.LT[(i - 1) >> 4 + 1]; r16 = (i - 1) & 15 + 1
+        for pk in P
+            for m in 1:nm; L[r16, pk, m] = 0; end
+            for y0 in A[i, pk]._limbs
+                t = round(ldexp(y0, B - ei))
+                (iszero(t) || !isfinite(t)) && continue
+                a = abs(t); s = max(exponent(a) - 52, 0)
+                mt = unsafe_trunc(UInt64, ldexp(a, -s))
+                for m in 1:nm
+                    p = cp.p[m]
+                    r = _redc(UInt128(mt) * cp.pw2[s+1, m], p, cp.ninv[m])
+                    v = L[r16, pk, m]
+                    L[r16, pk, m] = t < 0 ? (v >= r ? v - r : v + (p - r)) : (v >= p - r ? v - (p - r) : v + r)
+                end
             end
         end
     end

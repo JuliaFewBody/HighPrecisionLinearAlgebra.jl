@@ -80,10 +80,7 @@ alive until the thread runs another task, so large matrices used inside `@thread
 """
 release_task_refs() = (Threads.@threads :static for _ in 1:Threads.nthreads(); end; nothing)
 
-# BLAS threads spin between calls and compete with the Julia threads, so use half of them by default.
-# The dgemm sums are exact, so the thread count does not change the result.
-_oz_blas_threads() = max(1, Threads.nthreads() ÷ 2)
-
+# The residue products run one dgemm per (prime, block) in Julia tasks with one BLAS thread each.
 function _with_blas_threads(f, n::Int)
     old = BLAS.get_num_threads()
     n == old && return f()

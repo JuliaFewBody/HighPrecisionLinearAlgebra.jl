@@ -86,7 +86,7 @@ the layers below it only.
 | Layer | Files | Contents |
 |---|---|---|
 | core | `numbers.jl`, `threads.jl`, `fileio.jl`, `storage.jl`, `disk.jl` | in-place MPFR operations and element access, thread and memory helpers, `SymPacked`/`PackedMatrix`, matrices on disk |
-| ozaki | `slices.jl`, `residues.jl`, `residue_products.jl`, `reconstruct.jl`, `ifma.jl` | the Ozaki scheme as separate parts: integer slices; residues modulo primes → products of residues → reconstruction; AVX-512 IFMA kernels |
+| ozaki | `residues.jl`, `residue_products.jl`, `reconstruct.jl`, `ifma.jl` | Ozaki scheme II as separate parts: residues modulo primes → products of residues → reconstruction; AVX-512 IFMA kernels |
 | products | `syrk.jl`, `gemm.jl`, `symmetric.jl` | symmetric trailing updates, `gemm_ozaki!`/`mul_ozaki`, `symv!` and other symmetric operations |
 | factor | `triangular.jl`, `cholesky.jl`, `cholesky_left.jl`, `cholesky_ooc.jl`, `lu.jl`, `qr.jl`, `inverse.jl` | triangular solves, Cholesky (right-looking, left-looking, out-of-core), LU, QR, inverse |
 | eigen | `eigen_mt.jl`, `lowest.jl`, `refine.jl` | threaded direct eigensolver, lowest eigenpair by inverse iteration, Ogita–Aishima refinement |

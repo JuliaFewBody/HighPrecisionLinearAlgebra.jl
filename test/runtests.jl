@@ -24,39 +24,12 @@ fro(X) = sqrt(sum(x -> Float64(x)^2, X))
         L4 = fresh(S); @test chol_lower_ozaki!(L4; nb=128, leaf=8, ozmin=8); tril!(L4)
         @test maximum(abs, L1 - L4) <= tol * maximum(abs, L1)
         @test !chol_lower_ozaki!(fresh(H)) && !chol_lower_persist!(fresh(H))
-        Y1 = fresh(H); ltri_solve!(Y1, L1); Y2 = fresh(H); trsm_lower_ozaki!(Y2, L2; nb=64)
+        Y1 = fresh(H); ltri_solve!(Y1, L1); Y2 = fresh(H); trsm_lower_ozaki!(Y2, L2; leaf=16)
         @test maximum(abs, Y1 - Y2) <= tol * maximum(abs, Y1)
         b = U.(randn(M)); x = fresh(b); llt_solve!(x, L1)
         @test maximum(abs, S * x - b) <= 1e3 * tol * maximum(abs, b) * M
         y = similar(b); symv!(y, H, b)
         @test maximum(abs, y - H * b) <= 10 * tol * maximum(abs, H * b) * M
-    end
-end
-
-@testset "slice reconstruction is exact" begin
-    setprecision(BigFloat, 320) do
-        β, NS = HP.oz_params(320, 128); tmp = HP._ozaki_tmp(BigFloat, β, NS)
-        for trial in 1:200
-            g = [Float64(rand(-2^52:2^52)) for _ in 1:NS]
-            trial % 3 == 0 && (g[2:end] .= 0)
-            trial % 5 == 0 && (g .= -abs.(g))
-            G = [fill(x, 1, 1) for x in g]
-            x0 = BigFloat(rand()); A = fill(x0 + 0, 1, 1)
-            ei, fj = rand(-40:40), rand(-40:40)
-            HP._ozaki_sub!(A, 1, 1, G, 1, 1, ei, fj, NS, β, tmp)
-            exact = sum(BigInt(Int64(g[d-1])) * BigInt(2)^(β * (NS + 1 - d)) for d in 2:NS+1)
-            ref = BigFloat(setprecision(() -> x0 - BigFloat(exact) * BigFloat(2)^(ei + fj - β * (NS + 1)), BigFloat, 2000); precision=320)
-            @test A[1, 1] == ref
-        end
-        K = 5; X = BigFloat.(randn(K, 3)) .* BigFloat(10) .^ rand(-30:30, K, 3); X[:, 3] .= 0
-        F = zeros(NS * K, 3); R = zeros(NS * K, 3); e = zeros(Int, 3)
-        HP.ozaki_slice!(F, R, e, X, K, NS, β)
-        @test e[3] == typemin(Int) && all(iszero, F[:, 3])
-        for i in 1:2, k in 1:K
-            N = sum(BigInt(Int64(F[(s-1)*K+k, i])) * BigInt(2)^(β * (NS - s)) for s in 1:NS)
-            @test N == round(BigInt, X[k, i] * BigFloat(2)^(β * NS - e[i]))
-            @test all(F[(s-1)*K+k, i] == R[(NS-s)*K+k, i] for s in 1:NS)
-        end
     end
 end
 
@@ -66,8 +39,7 @@ end
         X = BigFloat.(randn(M, M)) ./ M; S = fresh(X'X + I)
         L1 = fresh(S); chol_lower!(L1); tril!(L1)
         for nb in (64, 128)
-            Ls = fresh(S); @test chol_lower_ozaki!(Ls; nb=nb, scheme=:slice); tril!(Ls)
-            Lc = fresh(S); @test chol_lower_ozaki!(Lc; nb=nb, scheme=:crt); tril!(Lc)
+            Lc = fresh(S); @test chol_lower_ozaki!(Lc; nb=nb); tril!(Lc)
             @test maximum(abs, Lc - L1) <= 1e-94 * maximum(abs, L1)
             Lw = fresh(S); chol_lower_ozaki!(Lw; nb=nb, wc=32); tril!(Lw)
             @test Lw == Lc                                         # exact integer sums: independent of wc
@@ -124,11 +96,11 @@ end
     setprecision(BigFloat, 256) do
         M = 260; m = 150
         X = BigFloat.(randn(M, M)) ./ M; A = fresh(X'X + I)
-        for scheme in (:crt, :slice), nb in (64, 128)
-            Lf = fresh(A); @test chol_lower_ozaki!(Lf; split=m, nb, scheme)
-            L0 = fresh(A); @test chol_lower_ozaki!(L0; nb, scheme)
-            Lm = fresh(A[1:m, 1:m]); @test chol_lower_ozaki!(Lm; nb, scheme)
-            B = fresh(A); copy_leading!(B, Lm); @test chol_lower_ozaki!(B; done=m, nb, scheme)
+        for nb in (64, 128)
+            Lf = fresh(A); @test chol_lower_ozaki!(Lf; split=m, nb)
+            L0 = fresh(A); @test chol_lower_ozaki!(L0; nb)
+            Lm = fresh(A[1:m, 1:m]); @test chol_lower_ozaki!(Lm; nb)
+            B = fresh(A); copy_leading!(B, Lm); @test chol_lower_ozaki!(B; done=m, nb)
             @test all(B[i, j] == Lf[i, j] for j in 1:M for i in j:M)
             @test maximum(abs(B[i, j] - L0[i, j]) for j in 1:M for i in j:M) <= 1e-70
         end
@@ -495,6 +467,25 @@ end
         @test !chol_lower_crt_left!(fresh(H2); nb=64, ifma=false)
         @test !has_ifma() || !chol_lower_crt_left!(fresh(H2); nb=64, ifma=true)
     end
+end
+
+@testset "left-looking residue Cholesky (Float64x4)" begin
+    M = 300; X = Float64x4.(randn(M, M)) ./ M; S = X'X + I
+    d = [Float64x4(2.0^rand(-30:30)) for _ in 1:M]; Sd = [S[i, j] * d[i] * d[j] for i in 1:M, j in 1:M]
+    for A in (S, Sd)
+        L1 = fresh(A); @test chol_lower!(L1); tril!(L1)
+        rel(L) = maximum(Float64(abs(L[i, j] - L1[i, j]) / sqrt(A[i, i] * A[j, j])) for j in 1:M for i in j:M)
+        Lr = fresh(A); @test chol_lower_ozaki!(Lr; nb=64); tril!(Lr)
+        L2 = fresh(A); @test chol_lower_crt_left!(L2; nb=64, ifma=false); tril!(L2)
+        @test rel(L2) <= 4 * rel(Lr) + 1e-60
+        if has_ifma()
+            L3 = fresh(A); @test chol_lower_crt_left!(L3; nb=64, ifma=true); tril!(L3)
+            @test rel(L3) <= 4 * rel(Lr) + 1e-60
+        end
+    end
+    H2 = Float64x4.(randn(M, M)); H2 = H2 + H2'
+    @test !chol_lower_crt_left!(fresh(H2); nb=64, ifma=false)
+    @test !has_ifma() || !chol_lower_crt_left!(fresh(H2); nb=64, ifma=true)
 end
 
 @testset "inverse" begin

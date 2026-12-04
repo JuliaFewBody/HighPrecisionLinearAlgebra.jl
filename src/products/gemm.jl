@@ -12,15 +12,14 @@ const _CRTP_LOCK = ReentrantLock()
 _crt_params(bits::Int, K::Int) = (K2 = nextpow(2, max(K, 2)); lock(() -> get!(() -> _CrtParams(bits, K2), _CRTP_CACHE, (bits, K2)), _CRTP_LOCK))
 
 """
-    gemm_ozaki!(C, A, B; sub=false, wc=256, scheme=:crt) -> C
+    gemm_ozaki!(C, A, B; sub=false, wc=256) -> C
 
 C ← C + A B (C − A B with `sub=true`) with the Ozaki scheme. A is M×K, B is K×N; views are fine.
-Both BigFloat and MultiFloat use residues modulo primes (`scheme=:slice` selects integer slices for MultiFloat). The elements of C must be distinct objects.
+BigFloat and MultiFloat; the elements of C must be distinct objects.
 Each element's error is at most max_k|A_ik|·max_k|B_kj|·2^{−bits−6}. B is processed wc columns at a time.
 """
 function gemm_ozaki!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::AbstractMatrix{T};
-                     sub::Bool=false, wc::Int=256, scheme::Symbol=:crt) where {T<:Union{BigFloat,MultiFloat}}
-    T <: MultiFloat && scheme === :slice && return _gemm_slice!(C, A, B; sub, wc)
+                     sub::Bool=false, wc::Int=256) where {T<:Union{BigFloat,MultiFloat}}
     M1, K = size(A); K2, N = size(B)
     K == K2 && size(C) == (M1, N) || throw(DimensionMismatch("C $(size(C)) ≠ A $(size(A)) × B $(size(B))"))
     (M1 == 0 || N == 0 || K == 0) && return C
@@ -59,34 +58,6 @@ function gemm_ozaki!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::AbstractMatr
         end
     finally
         _free_array!(FA); _free_array!(FB); _free_array!(G)
-    end
-    C
-end
-
-"Slice scheme for MultiFloat (NS(NS+1)/2 dgemms; kept for comparison with the residue scheme)."
-function _gemm_slice!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::AbstractMatrix{T};
-                      sub::Bool=false, wc::Int=256) where {T<:MultiFloat}
-    M1, K = size(A); K2, N = size(B)
-    K == K2 && size(C) == (M1, N) || throw(DimensionMismatch("C $(size(C)) ≠ A $(size(A)) × B $(size(B))"))
-    (M1 == 0 || N == 0 || K == 0) && return C
-    β, NS = oz_params(nbits_of(T), K)
-    wc = min(wc, N)
-    FA = zeros(NS * K, M1); eA = zeros(Int, M1)
-    RB = zeros(NS * K, wc); FB = zeros(NS * K, wc); eB = zeros(Int, wc)
-    G = [zeros(M1, wc) for _ in 1:NS]
-    _with_blas_threads(max(1, Threads.nthreads())) do
-        ozaki_slice!(FA, nothing, eA, _transpose_block(A, 1:M1, 1:K), K, NS, β)
-        for j0 in 1:wc:N
-            j1 = min(j0 + wc - 1, N); nc = j1 - j0 + 1
-            ozaki_slice!(FB, RB, eB, view(B, :, j0:j1), K, NS, β)
-            sub || (RB .= .-RB)
-            ozaki_gemms!(G, FA, RB, K, M1, nc, NS)
-            Threads.@threads for j in 1:nc
-                for i in 1:M1
-                    _ozaki_sub!(C, i, j0 + j - 1, G, i, j, eA[i], eB[j], NS, β, nothing)
-                end
-            end
-        end
     end
     C
 end

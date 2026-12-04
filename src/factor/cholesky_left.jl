@@ -11,10 +11,10 @@
 # smaller). The residues of L take about M²/2 × (number of primes) × 8 bytes.
 
 """
-    chol_lower_crt_left!(A::AbstractMatrix{BigFloat}; nb=256, leaf=16, ozmin=16, wc=128, ifma=has_ifma()) -> Bool
+    chol_lower_crt_left!(A; nb=256, leaf=16, ozmin=16, wc=128, ifma=has_ifma()) -> Bool
 
-Left-looking blocked Cholesky with the residue scheme; overwrites the lower triangle with L (same contract as
-`chol_lower!`) and returns false if A is not positive definite. The residues of the finished columns of L are kept and
+Left-looking blocked Cholesky with the residue scheme for BigFloat (also `SymPacked`) and MultiFloat; overwrites the
+lower triangle with L (same contract as `chol_lower!`) and returns false if A is not positive definite. The residues of the finished columns of L are kept and
 every element of L is reconstructed from them once.
 
 With `ifma = true` (the default on CPUs with AVX-512 IFMA) the residue products use 52-bit integer multiply-add with
@@ -23,16 +23,12 @@ Float64 dgemms and the inside of each panel is factored as in `chol_lower_ozaki!
 
 Extra memory: about M²/2 × (number of primes) × 8 bytes for the residues of L.
 """
-function chol_lower_crt_left!(A::AbstractMatrix{BigFloat}; nb::Int=256, leaf::Int=16, ozmin::Int=16, wc::Int=128,
-                              ifma::Bool=has_ifma())
+function chol_lower_crt_left!(A::AbstractMatrix{T}; nb::Int=256, leaf::Int=16, ozmin::Int=16, wc::Int=128,
+                              ifma::Bool=has_ifma()) where {T<:Union{BigFloat,MultiFloat}}
     M = size(A, 1); bits = _nbits(A)
     nb = max(1, min(nb, M))
     eL = Vector{Int}(undef, M)                    # row scales from the diagonal
-    GC.@preserve A for i in 1:M
-        x = _el(A, i, i); ex = _mpfr_exp(x)
-        (ex > -(Int64(1) << 40) && _sgn(x) > 0) || return false      # zero, NaN and Inf have special exponents
-        eL[i] = cld(ex, 2) + 1
-    end
+    _diag_scales!(eL, A) || return false
     if ifma
         bk = _LeftIfma(bits, 16cld(nb, 16), M)
         try
@@ -67,6 +63,25 @@ function chol_lower_crt_left!(A::AbstractMatrix{BigFloat}; nb::Int=256, leaf::In
     finally
         _free!(wsP); _free!(bk)
     end
+end
+
+"Row scales from the diagonal: |L[i,p]| ≤ √A[i,i] < 2^{e[i]}. Return false if a diagonal element is not positive."
+function _diag_scales!(eL, A::AbstractMatrix{BigFloat})
+    GC.@preserve A for i in eachindex(eL)
+        x = _el(A, i, i); ex = _mpfr_exp(x)                       # A[i,i] < 2^ex
+        (ex > -(Int64(1) << 40) && _sgn(x) > 0) || return false   # zero, NaN and Inf have special exponents
+        eL[i] = cld(ex, 2) + 1
+    end
+    true
+end
+
+function _diag_scales!(eL, A::AbstractMatrix{<:MultiFloat})
+    @inbounds for i in eachindex(eL)
+        x0 = A[i, i]._limbs[1]                                    # A[i,i] < 2^{exponent(x0)+2}
+        (x0 > 0 && isfinite(x0)) || return false
+        eL[i] = cld(exponent(x0) + 2, 2) + 1
+    end
+    true
 end
 
 # --- dgemm path (Float64 symmetric residues, primes below ~2^23) ---
