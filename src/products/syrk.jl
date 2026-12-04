@@ -88,7 +88,7 @@ function _ozaki_syrk!(A::AbstractMatrix, lo::Int, w::Int, P::UnitRange{Int}, ws:
         i0 = max(j0, rl); nr = Mr - i0 + 1                    # rows i0:Mr (row 1 of G is row i0)
         rbs = collect(Iterators.partition(1:nr, cld(nr, _gemm_split(nm, nt, nr))))
         @sync for m in 1:nm, rb in rbs
-            Threads.@spawn BLAS.gemm!('T', 'N', 1.0, view(F, 1:K, i0 - 1 .+ rb, m), view(F, 1:K, j0:j1, m), 0.0, view(G, rb, 1:nc, m))
+            Threads.@spawn _residue_gemm!(view(G, rb, 1:nc, m), view(F, 1:K, i0 - 1 .+ rb, m), view(F, 1:K, j0:j1, m))
         end
         njobs = sum(j -> cld(Mr - max(j, rl) + 1, _CRT_RB), j0:j1)
         next = Threads.Atomic{Int}(1)

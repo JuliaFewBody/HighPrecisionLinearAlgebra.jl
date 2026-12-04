@@ -94,7 +94,7 @@ function _left_products!(bk::_LeftDgemm, b, j1, w, Mr, panels)
             Gv = view(G, rb, 1:w, m)
             for bb in 1:b-1
                 Fb = bk.F[bb]; off = j1 - panels[bb][2]          # row i is column i − k2_bb of Fb
-                BLAS.gemm!('T', 'N', 1.0, view(Fb, :, off - 1 .+ rb, m), view(Fb, :, off:off+w-1, m), bb == 1 ? 0.0 : 1.0, Gv)
+                _residue_gemm!(Gv, view(Fb, :, off - 1 .+ rb, m), view(Fb, :, off:off+w-1, m), bb == 1 ? 0.0 : 1.0)
             end
         end
     end

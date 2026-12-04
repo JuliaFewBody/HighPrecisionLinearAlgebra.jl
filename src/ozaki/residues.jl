@@ -5,8 +5,8 @@
 # per prime p_m (K((p−1)/2)² < 2^53). With P = Π p_m > 4K 2^{2B}: Z = Σ z_m c_m − qP, c_m = (P/p_m)((P/p_m)⁻¹ mod p_m),
 # q = round(Σ z_m c_m / P). Only the rounding of the inputs to B = bits + ⌈log2 K⌉ + 8 bits is inexact.
 #
-# The three parts are independent: residues (this file) → products of residues, one dgemm per prime (callers:
-# products/, factor/; or the IFMA kernel in ifma.jl) → reconstruction (reconstruct.jl).
+# The three parts are independent: residues (this file) → products of residues, one dgemm per prime
+# (residue_products.jl; or the IFMA kernel in ifma.jl) → reconstruction (reconstruct.jl).
 
 const _CRT_PIECE = 16
 

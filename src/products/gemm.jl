@@ -42,7 +42,7 @@ function gemm_ozaki!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::AbstractMatr
                     end
                 end
                 @sync for m in 1:nm, rb in rbs
-                    Threads.@spawn BLAS.gemm!('T', 'N', 1.0, view(FA, :, rb, m), view(FB, :, 1:nc, m), 0.0, view(G, rb, 1:nc, m))
+                    Threads.@spawn _residue_gemm!(view(G, rb, 1:nc, m), view(FA, :, rb, m), view(FB, :, 1:nc, m))
                 end
                 nrj = cld(M1, _CRT_RB); njobs = nc * nrj
                 next = Threads.Atomic{Int}(1)

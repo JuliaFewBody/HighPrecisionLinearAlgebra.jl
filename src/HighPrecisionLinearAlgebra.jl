@@ -34,6 +34,7 @@ include("core/disk.jl")
 # ozaki: the parts of the Ozaki scheme (slices; residues → products → reconstruction; IFMA kernels)
 include("ozaki/slices.jl")
 include("ozaki/residues.jl")
+include("ozaki/residue_products.jl")
 include("ozaki/reconstruct.jl")
 include("ozaki/ifma.jl")
 # products: symmetric updates, general products, symmetric matrix operations
