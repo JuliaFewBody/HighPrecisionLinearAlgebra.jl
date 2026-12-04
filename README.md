@@ -12,19 +12,22 @@ Parallel dense linear algebra in extended precision (`BigFloat`, and `Float64x2`
 - Symmetric (generalized) eigendecompositions and singular value decompositions refine Float64 LAPACK results with the
   iterations of Ogita and Aishima, which consist of matrix products; clustered and graded spectra are handled.
 - Extended-precision inner loops use in-place MPFR operations that do not allocate, so they scale with threads.
-- `SymPacked` stores a symmetric `BigFloat` matrix in about 1/3 of the memory of a `Matrix{BigFloat}`.
+- `SymPacked` stores a symmetric `BigFloat` matrix in about 1/3 of the memory of a `Matrix{BigFloat}`, in RAM or in a
+  memory-mapped file (`spill!`); `chol_lower_ozaki_ooc!` factors a matrix on disk within a given RAM budget.
+- `chol_lower_crt_left!` is a left-looking residue Cholesky that keeps the residues of L and rounds every element once.
+  On CPUs with AVX-512 IFMA (52-bit integer multiply-add) its residue products use primes below 2^52.
 
 ## Functions
 
 | | |
 |---|---|
 | Matrix products | `gemm_ozaki!`, `mul_ozaki`, `gemm_mt!` |
-| Cholesky | `chol_lower_ozaki!`, `chol_lower!`, `chol_lower_persist!` |
+| Cholesky | `chol_lower_ozaki!`, `chol_lower_crt_left!`, `chol_lower_ozaki_ooc!`, `chol_lower!`, `chol_lower_persist!` |
 | LU and QR | `lu_ozaki!`, `lu_solve!`, `qr_ozaki!`, `qr_mulQ!`, `qr_Q` |
 | Triangular solves | `llt_solve!`, `lt_solve!`, `ltri_solve!`, `trsm_lower_ozaki!`, `trsm_lower_unit!`, `trsm_upper!` |
 | Eigenvalues | `eigen_refine` (A x = λ x and A x = λ B x), `lowest_eig_si` (lowest eigenpair of H x = E S x), `eigen_mt`, `eigen_proj` |
 | Singular values | `svd_refine` |
-| Storage | `SymPacked`, `PackedMatrix` |
+| Storage | `SymPacked`, `PackedMatrix`, `spill!`, `release_pages!`, `evict!`, `spilled` |
 | MPFR | `mpfr_add!`, `mpfr_sub!`, `mpfr_mul!`, `mpfr_div!`, `mpfr_fma!`, `mpfr_sqrt!`, … |
 
 Functions ending in `!` overwrite their arguments in place; a `BigFloat` matrix passed to them must hold distinct
@@ -63,7 +66,8 @@ further. Known limitations:
   faster than element-wise multi-word kernels.
 - QR: the narrowest levels of the recursive panel factorization (two to four columns) and the generation of the
   Householder vectors run serially. The `BigFloat` QR speeds up only about threefold from 1 to 10 threads.
-- The residue products run Float64 BLAS with one thread per task; there is no INT8 (AMX) or GPU back-end.
+- The residue products run Float64 BLAS with one thread per task, or AVX-512 IFMA kernels in `chol_lower_crt_left!`;
+  there is no INT8 (AMX) or GPU back-end.
 
 ## Development
 

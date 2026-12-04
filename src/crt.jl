@@ -151,15 +151,17 @@ after rounding). Return the sign (±1.0). Requires |x| < 2^e.
 end
 
 """
-F[k, i, m] = round(x(i, k)·2^{B−e[i]}) mod p_m (symmetric residue) for i ∈ 1:n, k ∈ 1:K, where x(i, k) = get(i, k) and
-max_k |x(i,k)| < 2^{e[i]} (typemin if the row is zero). Residues come from the 16-bit digits times 2^{16(q−1)} mod p_m
-(one small dgemm per row, sums < 2^45 are exact). Rows `skip` are left alone.
+F[k, i, m] = round(x(i, k)·2^{B−e[i]}) mod p_m (symmetric residue) for i ∈ rows, k ∈ 1:K, where x(i, k) = get(i, k) and
+e[i] is set to the scale max_k |x(i,k)| < 2^{e[i]} (typemin if the row is zero). With `fixed = true` the given e[i] are
+used instead (they must bound the row). Residues come from the 16-bit digits times 2^{16(q−1)} mod p_m (one small dgemm
+per row, sums < 2^45 are exact).
 """
-function _gres!(F::AbstractArray{Float64,3}, e::AbstractVector{Int}, get::G, rows, K::Int, cp::_CrtParams, rts) where {G}
+function _gres!(F::AbstractArray{Float64,3}, e::AbstractVector{Int}, get::G, rows, K::Int, cp::_CrtParams, rts;
+                fixed::Bool=false) where {G}
     n = min(length(rts), length(rows))
     n == 0 && return nothing
     @sync for (slot, rr) in enumerate(Iterators.partition(rows, cld(length(rows), n)))
-        Threads.@spawn _gres_rows!(F, e, get, rr, K, cp, rts[slot], Val(get(first(rows), 1) isa MultiFloat))
+        Threads.@spawn _gres_rows!(F, e, get, rr, K, cp, rts[slot], Val(get(first(rows), 1) isa MultiFloat), fixed)
     end
     nothing
 end
@@ -168,7 +170,8 @@ Residues of MultiFloat rows: each limb y = x_l 2^{B−e} is rounded to an intege
 so the total differs from round(x 2^{B−e}) by at most N/2), and its 16-bit digits are added with its sign into the
 digit slots; the residues are then one small dgemm per row, as for MPFR (|slot| < N·2^16, sums < 2^45 are exact).
 """
-function _gres_rows!(F, e, get::G, rows, K, cp::_CrtParams, rt::_ResTmp, ::Val{true}) where {G}
+function _gres_rows!(F, e, get::G, rows, K, cp::_CrtParams, rt::_ResTmp, ::Val{true}, fixed::Bool) where {G}
+    fixed && throw(ArgumentError("fixed scales are not implemented for MultiFloat"))
     nm = length(cp.p); B = cp.B; nin = cp.nin
     PC = view(rt.PC, 1:K, :); R = view(rt.R, 1:K, :)
     @inbounds for i in rows
@@ -205,17 +208,20 @@ function _gres_rows!(F, e, get::G, rows, K, cp::_CrtParams, rt::_ResTmp, ::Val{t
     end
     nothing
 end
-_gres_rows!(F, e, get::G, rows, K, cp::_CrtParams, rt::_ResTmp, ::Val{false}) where {G} = _gres_rows!(F, e, get, rows, K, cp, rt)
-function _gres_rows!(F, e, get::G, rows, K, cp::_CrtParams, rt::_ResTmp) where {G}
+function _gres_rows!(F, e, get::G, rows, K, cp::_CrtParams, rt::_ResTmp, ::Val{false}, fixed::Bool) where {G}
     nm = length(cp.p); B = cp.B; nin = cp.nin
     pcs = rt.pcs; PC = view(rt.PC, 1:K, :); R = view(rt.R, 1:K, :); sg = rt.sg
     @inbounds for i in rows
-        ei = typemin(Int)
-        for k in 1:K
-            ex = _mpfr_exp(get(i, k)); ex > ei && (ei = ex)
+        if fixed
+            ei = e[i]
+        else
+            ei = typemin(Int)
+            for k in 1:K
+                ex = _mpfr_exp(get(i, k)); ex > ei && (ei = ex)
+            end
+            ei < -(Int64(1) << 40) && (ei = typemin(Int))
+            e[i] = ei
         end
-        ei < -(Int64(1) << 40) && (ei = typemin(Int))
-        e[i] = ei
         if ei == typemin(Int)
             for m in 1:nm, k in 1:K; F[k, i, m] = 0.0; end
             continue
@@ -252,8 +258,18 @@ function _crt_sub_block!(A, r0, c, nr, e, fj, cp::_CrtParams, tmp::_CrtTmp, Z=tm
     end
     @inbounds for i in 1:nr; zb[i, nm+1] = -round(s[i]); end
     BLAS.gemm!('N', 'T', 1.0, view(zb, 1:nr, :), cp.C, 0.0, view(acc, 1:nr, :))
+    _crt_store!(A, r0, c, nr, e, fj, cp, tmp, _crt_digits!(acc, s, nr, nq)...)
+    nothing
+end
+
+"""
+Carry the digit sums acc[i, k] (exact integers, |·| < 2^47) of rows i = 1..nr into 16-bit digits and pack them four to a
+64-bit word. Return (ai, cyv, nl, top): word l of row i in ai[i, l] (two's complement), the final carry (0 or −1) in
+cyv[i], nl words, and `top` digits in the last word. ai and cyv reuse the storage of acc and s.
+"""
+function _crt_digits!(acc::Matrix{Float64}, s::Vector{Float64}, nr::Int, nq::Int)
     nl = cld(nq, 4); top = nq - 4(nl - 1)
-    # Normalize the digit sums to [0, 2^16) with carries (vectorized across rows). The final carry is 0 or −1 (|Z| < P/2).
+    # normalize to [0, 2^16) with carries, vectorized across rows (|Z| < P/2, so the final carry is 0 or −1)
     ai = reinterpret(Int64, acc); cyv = reinterpret(Int64, s)
     @inbounds begin
         @simd for i in 1:nr; cyv[i] = 0; end
@@ -276,8 +292,7 @@ function _crt_sub_block!(A, r0, c, nr, e, fj, cp::_CrtParams, tmp::_CrtTmp, Z=tm
             end
         end
     end
-    _crt_store!(A, r0, c, nr, e, fj, cp, tmp, ai, cyv, nl, top)
-    nothing
+    (ai, cyv, nl, top)
 end
 
 "Two's complement words of row i → magnitude in d[1:nl]; return (number of words, negative?) (0 words if zero)."
@@ -324,26 +339,11 @@ function _crt_store!(A::AbstractMatrix{MultiFloat{Float64,N}}, r0, c, nr, e, fj,
     nothing
 end
 
-function _crt_store!(A, r0, c, nr, e, fj, cp::_CrtParams, tmp::_CrtTmp, ai, cyv, nl, top)
+function _crt_store!(A, r0, c, nr, e, fj, cp, tmp, ai, cyv, nl, top)   # cp has B; tmp has big and t
     big = tmp.big; d = big.d; t = tmp.t
     @inbounds for i in 1:nr
         e[i] == typemin(Int) && continue
-        nz = UInt64(0)
-        for l in 1:nl; w = reinterpret(UInt64, ai[i, l]); unsafe_store!(d, w, l); nz |= w; end
-        neg = cyv[i] < 0
-        if neg                                                      # two's complement → magnitude
-            top < 4 && unsafe_store!(d, unsafe_load(d, nl) | ~((UInt64(1) << (16top)) - 1), nl)
-            cy = UInt64(1)
-            for l in 1:nl
-                x = ~unsafe_load(d, l) + cy
-                cy = (cy == 1 && x == 0) ? UInt64(1) : UInt64(0)
-                unsafe_store!(d, x, l)
-            end
-        elseif nz == 0
-            continue
-        end
-        n = nl
-        while n > 0 && unsafe_load(d, n) == 0; n -= 1; end
+        n, neg = _crt_words!(d, ai, cyv, i, nl, top)
         n == 0 && continue
         big.size = neg ? -Cint(n) : Cint(n)
         ccall((:mpfr_set_z_2exp, :libmpfr), Int32, (Ref{BigFloat}, Ref{BigInt}, Clong, Int32), t, big, e[i] + fj - 2cp.B, _RNDN)

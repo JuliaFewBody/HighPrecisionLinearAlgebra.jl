@@ -83,12 +83,16 @@ end
 Solve L Lᵀ x = b in place (L is the lower Cholesky factor; the upper triangle is not read).
 Rows are processed in blocks of nb; the forward sweep updates the remaining rows in parallel and the
 backward sweep computes the block's dot products in parallel. The elements of b must be distinct objects.
+A factor on disk is read ahead in column order (stream.jl).
 """
 function llt_solve!(b::AbstractVector{T}, L::AbstractMatrix{T}; nb::Int=32) where {T}
     M = length(b)
     par = Threads.nthreads() > 1 && M >= 2nb
     blocks = [(k1, min(k1 + nb - 1, M)) for k1 in 1:nb:M]
+    isempty(blocks) && return b
+    ch = _stream_chunks(L, nb); pf = ch === nothing ? nothing : _prefetch(L, ch); q = 0
     @inbounds for (k1, k2) in blocks                    # L y = b
+        pf === nothing || (q = _advance!(pf, ch, q, k2, false))
         for k in k1:k2
             _divk!(b, L, k)
             k < k2 && _axpy_rows!(b, L, k+1:k2, k, k)
@@ -96,6 +100,8 @@ function llt_solve!(b::AbstractVector{T}, L::AbstractMatrix{T}; nb::Int=32) wher
         k2 < M || continue
         par ? _foreach_chunk(rows -> _axpy_rows!(b, L, rows, k1, k2), k2+1:M) : _axpy_rows!(b, L, k2+1:M, k1, k2)
     end
+    _finish(pf)
+    _after_pass!(L)
     _lt_backward!(b, L, blocks, par)                   # Lᵀ x = y
 end
 """
@@ -105,11 +111,15 @@ Solve Lᵀ x = b in place (the second half of `llt_solve!`).
 """
 function lt_solve!(b::AbstractVector{T}, L::AbstractMatrix{T}; nb::Int=32) where {T}
     M = length(b)
+    M == 0 && return b
     _lt_backward!(b, L, [(k1, min(k1 + nb - 1, M)) for k1 in 1:nb:M], Threads.nthreads() > 1 && M >= 2nb)
 end
 function _lt_backward!(b, L, blocks, par)
     M = length(b)
+    ch = _stream_chunks(L, blocks[1][2] - blocks[1][1] + 1); ch === nothing || reverse!(ch)
+    pf = ch === nothing ? nothing : _prefetch(L, ch); q = 0
     @inbounds for (k1, k2) in Iterators.reverse(blocks)
+        pf === nothing || (q = _advance!(pf, ch, q, k1, true))
         if k2 < M
             f = cols -> (for k in cols; _dot_sub!(b, L, k, k2+1:M); end)
             par ? _foreach_chunk(f, k1:k2) : f(k1:k2)
@@ -119,6 +129,8 @@ function _lt_backward!(b, L, blocks, par)
             _divk!(b, L, k)
         end
     end
+    _finish(pf)
+    _after_pass!(L)
     b
 end
 @inline _divk!(b, L, k) = (@inbounds b[k] = b[k] / L[k, k]; nothing)
@@ -157,8 +169,11 @@ function symv!(y, A, x)
     else
         Threads.@threads for i in 1:M; y[i] = _row_dot(A, x, i, M); end
     end
+    _after_pass!(A)
     y
 end
+"Called after each full pass over a matrix (drops the pages of a `SymPacked` on disk with `evict = true`, spill.jl)."
+_after_pass!(A) = nothing
 @inline function _row_dot(A, x, i, M)
     s = zero(eltype(x))
     @inbounds for k in 1:M; s += A[i, k] * x[k]; end

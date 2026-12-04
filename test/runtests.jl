@@ -370,3 +370,129 @@ end
         @test info.iters <= 8 && fro(X' * X - I) <= 1e3 * ux && fro(H * X - X * Diagonal(λ)) <= 1e3 * ux * fro(H)
     end
 end
+
+@testset "SymPacked on disk (spill!, SymPacked(M; dir))" begin
+    setprecision(BigFloat, 320) do
+        M = 120
+        A = BigFloat[1 / (i + j - 1) + (i == j ? 1 : 0) for i in 1:M, j in 1:M]
+        P = SymPacked(A); Q = spill!(copy(P), tempdir())
+        @test !spilled(P) && spilled(Q) && !spilled(copy(Q))
+        @test all(P[i, j] == Q[i, j] for j in 1:M for i in j:M)
+        x = BigFloat[sin(k) for k in 1:M]
+        @test symv!(similar(x), P, x) == symv!(similar(x), Q, x)
+        L1 = copy(P); chol_lower_ozaki!(L1); release_pages!(Q); chol_lower_ozaki!(Q)
+        @test all(L1[i, j] == Q[i, j] for j in 1:M for i in j:M)
+        R = SymPacked(M; dir=tempdir()); @test spilled(R) && iszero(R[3, 2])
+        copyto!(R, P); release_pages!(R); @test all(R[i, j] == P[i, j] for j in 1:M for i in j:M)
+        E = SymPacked(M; precision=320); copyto!(E, R); @test all(E[i, j] == P[i, j] for j in 1:M for i in j:M)
+        io = IOBuffer(); serialize(io, R); seekstart(io); Rs = deserialize(io)
+        @test !spilled(Rs) && Rs.buf == P.buf
+        Sm = SymPacked(Matrix{BigFloat}(I, M, M))
+        E0 = lowest_eig_si(P, Sm, big"0.5")[1]
+        @test E0 == lowest_eig_si(spill!(copy(P), tempdir()), spill!(copy(Sm), tempdir()), big"0.5")[1]
+        @test E0 == lowest_eig_si(spill!(copy(P), tempdir(); evict=true), spill!(copy(Sm), tempdir(); evict=true), big"0.5")[1]
+        Qe = spill!(copy(P), tempdir(); evict=true)
+        @test Qe.evict && symv!(similar(x), P, x) == symv!(similar(x), Qe, x) == symv!(similar(x), Qe, x)
+    end
+    setprecision(BigFloat, 576) do                                # reading storage with whole MPFR structs per element
+        M = 9; A = SymPacked(M)
+        for j in 1:M, i in j:M; A[i, j] = (i + j) % 3 == 0 ? BigFloat(0) : BigFloat(sin(i - 2j)) / (i + j); end
+        nl = A.stride - 1; old = zeros(UInt64, (4 + nl) * (M * (M + 1) ÷ 2))
+        GC.@preserve old for k in 0:M*(M+1)÷2-1
+            po = pointer(old) + 8 * (4 + nl) * k; s, ex = HP._dec(A.buf[A.stride*k+1])
+            unsafe_store!(Ptr{Clong}(po), 576); unsafe_store!(Ptr{Cint}(po + 8), s); unsafe_store!(Ptr{Clong}(po + 16), ex)
+            unsafe_store!(Ptr{Ptr{UInt64}}(po + 24), Ptr{UInt64}(po + 32))
+            for l in 1:nl; unsafe_store!(Ptr{UInt64}(po + 32), A.buf[A.stride*k+1+l], l); end
+        end
+        io = IOBuffer(); serialize(io, SymPacked(M, 576, 4 + nl, old)); seekstart(io); B = deserialize(io)
+        @test B.stride == A.stride && B.buf == A.buf
+    end
+end
+
+@testset "read-ahead of matrices on disk" begin
+    setprecision(BigFloat, 320) do
+        M = 300
+        H = SymPacked(M; precision=320); S = SymPacked(M; precision=320)
+        for j in 1:M, i in j:M
+            H[i, j] = BigFloat(cos(i + 2j)) / M + (i == j ? i : 0)
+            S[i, j] = BigFloat(sin(i + 3j)) / M + (i == j ? 2 : 0)
+        end
+        L = copy(S); @test chol_lower_ozaki!(L)
+        x = BigFloat[sin(k) for k in 1:M]
+        old = HP._PF_BYTES[]
+        try
+            for bytes in (old, 8 * 1024)                          # one block, and dozens of blocks
+                HP._PF_BYTES[] = bytes
+                He = spill!(copy(H), tempdir(); evict=true); Se = spill!(copy(S), tempdir(); evict=true)
+                Le = spill!(copy(L), tempdir(); evict=true)
+                @test symv!(similar(x), Se, x) == symv!(similar(x), S, x)
+                @test llt_solve!(fresh(x), Le) == llt_solve!(fresh(x), L)
+                @test lt_solve!(fresh(x), Le) == lt_solve!(fresh(x), L)
+                σ = big"-0.25"
+                A = shifted_lower!(SymPacked(M; precision=320), H, S, σ)
+                Ae = spill!(copy(L), tempdir(); evict=true)      # old contents are discarded and overwritten
+                shifted_lower!(Ae, He, Se, σ)
+                @test all(A[i, j] == Ae[i, j] for j in 1:M for i in j:M)
+                evict!(Ae); @test all(A[i, j] == Ae[i, j] for j in 1:M for i in j:M)
+            end
+        finally
+            HP._PF_BYTES[] = old
+        end
+    end
+end
+
+@testset "out-of-core Cholesky" begin
+    setprecision(BigFloat, 320) do
+        M = 600; nb = 64
+        A = SymPacked(M; precision=320)
+        for j in 1:M, i in j:M; A[i, j] = i == j ? BigFloat(2) + sin(BigFloat(i)) / 3 : BigFloat(sin(i + 3j)) / M; end
+        L1 = copy(A); @test chol_lower_ozaki!(L1; nb=nb)
+        elb = 8A.stride
+        # budgets: smallest wide panels (nb columns), a few panels, everything; M is not a multiple of nb
+        for (budget, evict, private) in ((1.0, :cache, true), (8 * M * nb * elb, :rss, true), (8 * M * nb * elb, :cache, true),
+                                         (1e12, :cache, true), (1.0, :cache, false), (8 * M * nb * elb, :rss, false))
+            D = spill!(copy(A), tempdir()); evict!(D)
+            @test chol_lower_ozaki_ooc!(D; budget=budget, nb=nb, evict=evict, private=private)
+            @test all(L1[i, j] == D[i, j] for j in 1:M for i in j:M)
+        end
+        R = copy(A); @test chol_lower_ozaki_ooc!(R; budget=8 * M * nb * elb, nb=nb)   # a matrix in RAM
+        @test all(L1[i, j] == R[i, j] for j in 1:M for i in j:M)
+        B = copy(A); B[400, 400] = -1                                               # not positive definite
+        @test !chol_lower_ozaki!(copy(B); nb=nb)
+        Bs = spill!(copy(B), tempdir()); @test !chol_lower_ozaki_ooc!(Bs; budget=8 * M * nb * elb, nb=nb)
+        Bs[1, 1] = BigFloat(7); evict!(Bs); @test Bs[1, 1] == 7                     # the mapping is shared again
+    end
+end
+
+@testset "left-looking residue Cholesky (dgemm and IFMA)" begin
+    setprecision(BigFloat, 320) do
+        M = 300; X = BigFloat.(randn(M, M)) ./ M; S = X'X + I
+        d = [BigFloat(2)^rand(-30:30) for _ in 1:M]; Sd = [S[i, j] * d[i] * d[j] for i in 1:M, j in 1:M]   # graded rows
+        for A in (S, Sd)
+            L1 = fresh(A); @test chol_lower!(L1); tril!(L1)
+            rel(L) = maximum(abs(L[i, j] - L1[i, j]) / sqrt(A[i, i] * A[j, j]) for j in 1:M for i in j:M)
+            Lr = fresh(A); @test chol_lower_ozaki!(Lr; nb=64); tril!(Lr)
+            L2 = fresh(A); @test chol_lower_crt_left!(L2; nb=64, ifma=false); tril!(L2)
+            @test rel(L2) <= 4 * rel(Lr) + 1e-94                   # same accuracy as the right-looking residue scheme
+            Lp = SymPacked(A); @test chol_lower_crt_left!(Lp; nb=64, ifma=false)
+            @test all(Lp[i, j] == L2[i, j] for j in 1:M for i in j:M)
+            if has_ifma()
+                L3 = fresh(A); @test chol_lower_crt_left!(L3; nb=64, ifma=true); tril!(L3)
+                @test rel(L3) <= 4 * rel(Lr) + 1e-94
+                old = HP._IFMA_KMAX[]
+                try
+                    HP._IFMA_KMAX[] = 100                          # reductions in the middle of the sums: exact, same result
+                    L4 = fresh(A); @test chol_lower_crt_left!(L4; nb=64, ifma=true); tril!(L4)
+                    @test L4 == L3
+                finally
+                    HP._IFMA_KMAX[] = old
+                end
+            else
+                @test_throws ArgumentError chol_lower_crt_left!(fresh(A); ifma=true)
+            end
+        end
+        H2 = BigFloat.(randn(M, M)); H2 = H2 + H2'
+        @test !chol_lower_crt_left!(fresh(H2); nb=64, ifma=false)
+        @test !has_ifma() || !chol_lower_crt_left!(fresh(H2); nb=64, ifma=true)
+    end
+end

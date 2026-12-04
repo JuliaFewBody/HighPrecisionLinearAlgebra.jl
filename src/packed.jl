@@ -8,22 +8,31 @@
 # valid mpfr_t). Used for scratch.
 
 """
-    SymPacked(M; precision=precision(BigFloat))
+    SymPacked(M; precision=precision(BigFloat), dir=nothing, evict=false)
     SymPacked(A::AbstractMatrix{BigFloat})
 
 A symmetric BigFloat matrix that stores only the lower triangle. `P[i, j]` with i < j returns `P[j, i]`
 (as a new BigFloat; slow). The Cholesky routines overwrite the lower triangle with the factor, after which `P`
 is the factor L for `llt_solve!`. Different elements may be written from different threads.
+
+With `dir`, the storage is a memory-mapped file in that directory instead of RAM (see `spill!`); a new matrix is +0.
 """
 mutable struct SymPacked <: AbstractMatrix{BigFloat}
     M::Int
     prec::Int
     stride::Int              # words per element (1 + limbs)
     buf::Vector{UInt64}
+    spilled::Bool            # buf is a memory-mapped file (`spill!`)
+    evict::Bool              # drop the pages from the page cache after each pass over the matrix
+    io::Union{Nothing,IOStream}   # the mapped (already deleted) file
 end
-function SymPacked(M::Int; precision::Integer=precision(BigFloat))
+SymPacked(M::Int, prec::Int, stride::Int, buf::Vector{UInt64}) = SymPacked(M, prec, stride, buf, false, false, nothing)
+function SymPacked(M::Int; precision::Integer=precision(BigFloat), dir::Union{Nothing,AbstractString}=nothing, evict::Bool=false)
     stride = _sym_stride(precision)
-    SymPacked(M, Int(precision), stride, _zerobuf!(Vector{UInt64}(undef, stride * (M * (M + 1) ÷ 2))))
+    n = stride * (M * (M + 1) ÷ 2)
+    dir === nothing && return SymPacked(M, Int(precision), stride, _zerobuf!(Vector{UInt64}(undef, n)))
+    m, io = _mmap_buf(dir, n)                      # a new file reads as zeros, i.e. +0
+    SymPacked(M, Int(precision), stride, m, true, evict, io)
 end
 function SymPacked(A::AbstractMatrix{BigFloat})
     M = size(A, 1)
@@ -74,11 +83,13 @@ function Base.setindex!(P::SymPacked, v, i::Int, j::Int)
     GC.@preserve P mpfr_set!(_el(P, i, j), x)
     v
 end
-Base.copy(P::SymPacked) = SymPacked(P.M, P.prec, P.stride, _pcopyto!(Vector{UInt64}(undef, length(P.buf)), P.buf))
+Base.copy(P::SymPacked) = SymPacked(P.M, P.prec, P.stride, _copybuf!(Vector{UInt64}(undef, length(P.buf)), P))
+"Copy the values of Q into P (same size and precision; P's storage is reused)."
 function Base.copyto!(P::SymPacked, Q::SymPacked)
     (P.M == Q.M && P.prec == Q.prec) || throw(DimensionMismatch("size or precision differs"))
-    _pcopyto!(P.buf, Q.buf); P
+    _copybuf!(P.buf, Q); P
 end
+_copybuf!(dst::Vector{UInt64}, Q::SymPacked) = (spilled(Q) ? _readbuf!(dst, Q) : _pcopyto!(dst, Q.buf); _after_pass!(Q); dst)
 "Copy in parallel chunks (pages of the new buffer are placed on the NUMA node of the thread that writes them)."
 function _pcopyto!(dst::Vector{UInt64}, src::Vector{UInt64})
     n = length(src); nt = Threads.nthreads()
@@ -110,6 +121,7 @@ function copy_leading!(A::SymPacked, L::SymPacked)
             end
         end
     end
+    _after_pass!(L)
     A
 end
 function copy_leading!(A::AbstractMatrix{T}, L::AbstractMatrix{T}) where {T}
@@ -136,20 +148,25 @@ end
 y = A x reading the packed lower triangle once, column by column. The columns are split into 64 blocks of equal work;
 block b accumulates z_b[i] = Σ_{k ∈ b} A[i,k] x_k and y_i = Σ_b z_b[i] in a fixed order, so the result does not
 depend on the number of threads. A dense symmetric `Matrix{BigFloat}` takes the same path (bit-identical).
+A matrix on disk is read ahead in the order of the blocks by one reader (stream.jl).
 """
 function symv!(y::AbstractVector{BigFloat}, A::Union{SymPacked,Matrix{BigFloat}}, x::AbstractVector{BigFloat})
     M = size(A, 1); p = _prec(A)
     nb = min(_SYMV_NBLK, M)
     cuts = [_wsplit(1, M, M, nb, b) for b in 1:nb]
     parts = [PackedMatrix(c2 < c1 ? 0 : M - c1 + 1, c2 < c1 ? 0 : 1; precision=p, malloc=true) for (c1, c2) in cuts]
+    pf = _prefetch(A, [c1:c2 for (c1, c2) in cuts])
     try
         next = Threads.Atomic{Int}(1)
         GC.@preserve A x parts @sync for _ in 1:min(Threads.nthreads(), nb)
             Threads.@spawn while (b = Threads.atomic_add!(next, 1)) <= nb
                 c1, c2 = cuts[b]
+                _await(pf, b)
                 c2 < c1 || _symv_cols!(parts[b], A, x, c1, c2, p)
+                _used!(pf)
             end
         end
+        _finish(pf)
         GC.@preserve parts _foreach_chunk(1:M) do rows
             for i in rows
                 acc = BigFloat(0; precision=p)
@@ -163,6 +180,7 @@ function symv!(y::AbstractVector{BigFloat}, A::Union{SymPacked,Matrix{BigFloat}}
     finally
         foreach(free!, parts)
     end
+    _after_pass!(A)
     y
 end
 const _SYMV_NBLK = 64
@@ -188,12 +206,33 @@ end
 function shifted_lower!(A::SymPacked, H::SymPacked, S::SymPacked, σ::BigFloat)
     M = H.M
     (A.M == M && A.prec == H.prec) || throw(DimensionMismatch("size or precision differs"))
-    GC.@preserve H S A _foreach_tri_cols(M) do cols
-        for j in cols, i in j:M
-            a = _el(A, i, j)
-            mpfr_mul!(a, σ, _el(S, i, j)); mpfr_sub!(a, _el(H, i, j), a)
+    if !(spilled(H) || spilled(S) || spilled(A))
+        GC.@preserve H S A _foreach_tri_cols(M) do cols
+            for j in cols, i in j:M
+                a = _el(A, i, j)
+                mpfr_mul!(a, σ, _el(S, i, j)); mpfr_sub!(a, _el(H, i, j), a)
+            end
         end
+    else                                           # on disk: discard A's old contents, read H and S ahead in order
+        A !== H && A !== S && _discard!(A)
+        nt = Threads.nthreads(); nb = nt == 1 ? 1 : 4nt
+        cuts = [_wsplit(1, M, M, nb, b) for b in 1:nb]
+        pf = _prefetch((H, S), [c1:c2 for (c1, c2) in cuts])
+        next = Threads.Atomic{Int}(1)
+        GC.@preserve H S A @sync for _ in 1:min(nt, nb)
+            Threads.@spawn while (b = Threads.atomic_add!(next, 1)) <= nb
+                c1, c2 = cuts[b]
+                _await(pf, b)
+                for j in c1:c2, i in j:M
+                    a = _el(A, i, j)
+                    mpfr_mul!(a, σ, _el(S, i, j)); mpfr_sub!(a, _el(H, i, j), a)
+                end
+                _used!(pf)
+            end
+        end
+        _finish(pf)
     end
+    _after_pass!(H); _after_pass!(S)
     A
 end
 shifted_lower(H::SymPacked, S::SymPacked, σ::BigFloat) = shifted_lower!(SymPacked(H.M; precision=H.prec), H, S, σ)
@@ -207,7 +246,36 @@ function diagonal_scale!(H::SymPacked, S::SymPacked)
             x = _el(P, i, j); mpfr_mul!(x, D[i], x); mpfr_mul!(x, x, D[j])
         end
     end
+    _after_pass!(H); _after_pass!(S)
     D
+end
+
+# Serialization writes the values only (a matrix on disk is read back into RAM).
+function Serialization.serialize(s::AbstractSerializer, P::SymPacked)
+    Serialization.writetag(s.io, Serialization.OBJECT_TAG)
+    serialize(s, SymPacked)
+    serialize(s, P.M); serialize(s, P.prec); serialize(s, P.stride); serialize(s, P.buf)
+end
+function Serialization.deserialize(s::AbstractSerializer, ::Type{SymPacked})
+    M = deserialize(s); prec = deserialize(s); stride = deserialize(s); buf = deserialize(s)
+    nl = _nlimbs(prec)
+    stride == 1 + nl && return SymPacked(M, prec, stride, buf)
+    stride == 4 + nl || error("SymPacked: $stride words per element do not match precision $prec")
+    SymPacked(M, prec, 1 + nl, _from_mpfr_layout(buf, nl))
+end
+"Convert storage with whole MPFR structs per element (4 words + nl limbs; an earlier layout) to sign/exponent + limbs."
+function _from_mpfr_layout(old::Vector{UInt64}, nl::Int)
+    n = length(old) ÷ (4 + nl)
+    new = Vector{UInt64}(undef, (1 + nl) * n)
+    GC.@preserve old new _foreach_chunk(0:n-1) do ks
+        for k in ks
+            po = pointer(old) + 8 * (4 + nl) * k; pn = pointer(new) + 8 * (1 + nl) * k
+            sg = unsafe_load(Ptr{Cint}(po + 8)); ex = unsafe_load(Ptr{Clong}(po + 16))
+            unsafe_store!(pn, _enc(sg, ex))
+            for l in 1:nl; unsafe_store!(pn, unsafe_load(Ptr{UInt64}(po + 32), l), l + 1); end
+        end
+    end
+    new
 end
 
 """
