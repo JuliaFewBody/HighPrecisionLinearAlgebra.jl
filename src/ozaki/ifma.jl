@@ -263,7 +263,7 @@ end
 
 function _IfmaTmp(cp::_IfmaParams, prec::Int)
     nm = length(cp.p); nl = cld(cp.nq, 4)
-    _IfmaTmp(zeros(_CRT_RB, 2nm + 1), zeros(_CRT_RB, cp.nq), zeros(_CRT_RB), Base.GMP.MPZ.realloc2(64nl), BigFloat(; precision=prec + 64))
+    _IfmaTmp(zeros(_CRT_RB, 2nm + 1), zeros(_CRT_RB, cp.nq), zeros(_CRT_RB), Base.GMP.MPZ.realloc2(64nl), BigFloat(; precision=64cld(prec + 64, 64)))
 end
 
 """

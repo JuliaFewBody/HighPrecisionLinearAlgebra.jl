@@ -13,7 +13,7 @@ end
 
 function _CrtTmp(cp::_CrtParams, prec::Int)
     nm = length(cp.p); nl = cld(cp.nq, 4)
-    _CrtTmp(zeros(_CRT_RB, nm + 1), zeros(_CRT_RB, cp.nq), zeros(_CRT_RB), Base.GMP.MPZ.realloc2(64nl), BigFloat(; precision=prec + 64))
+    _CrtTmp(zeros(_CRT_RB, nm + 1), zeros(_CRT_RB, cp.nq), zeros(_CRT_RB), Base.GMP.MPZ.realloc2(64nl), BigFloat(; precision=64cld(prec + 64, 64)))
 end
 
 """
@@ -102,6 +102,15 @@ _nfields(::Type{MultiFloat{Float64,N}}) where {N} = cld(53N + 12, 53)
     ldexp(Float64(pos >= 0 ? _getbits(d, n, pos, 53) : _getbits(d, n, 0, 53 + pos)), max(pos, 0) + sc)
 end
 
+# The same fields scaled by multiplying with powers of two (exact while all of them stay normal).
+@inline function _crt_field_fast(d, n, tb, f, sc0)
+    pos = tb - 53f
+    pos <= -53 && return 0.0
+    pos >= 0 ? Float64(_getbits(d, n, pos, 53)) * sc0 * _POW2M53[f] : Float64(_getbits(d, n, 0, 53 + pos)) * sc0 * _POW2M53[f] * exp2(-pos)
+end
+
+const _POW2M53 = ntuple(f -> exp2(-53(f - 1)), 16)
+
 function _crt_store!(A::AbstractMatrix{MultiFloat{Float64,N}}, r0, c, nr, e, fj, cp, tmp, ai, cyv, nl, top) where {N}   # cp has B; tmp has big
     T = MultiFloat{Float64,N}; d = tmp.big.d
     @inbounds for i in 1:nr
@@ -109,7 +118,10 @@ function _crt_store!(A::AbstractMatrix{MultiFloat{Float64,N}}, r0, c, nr, e, fj,
         n, neg = _crt_words!(d, ai, cyv, i, nl, top)
         n == 0 && continue
         sc = e[i] + fj - 2cp.B; tb = 64n - leading_zeros(unsafe_load(d, n))
-        fs = ntuple(f -> _crt_field(d, n, tb, f, sc), Val(_nfields(T)))
+        k0 = tb - 53 + sc                                       # the top field is an integer < 2^53 times 2^k0
+        fs = -960 < k0 - 53 * _nfields(T) && k0 < 960 ?
+             (sc0 = exp2(k0); ntuple(f -> _crt_field_fast(d, n, tb, f, sc0), Val(_nfields(T)))) :
+             ntuple(f -> _crt_field(d, n, tb, f, sc), Val(_nfields(T)))
         v = T(MultiFloats.renormalize(ntuple(l -> l < N ? fs[l] : +(fs[N:end]...), Val(N))))
         A[r0 + i, c] = neg ? A[r0 + i, c] + v : A[r0 + i, c] - v
     end
@@ -117,17 +129,37 @@ function _crt_store!(A::AbstractMatrix{MultiFloat{Float64,N}}, r0, c, nr, e, fj,
 end
 
 function _crt_store!(A, r0, c, nr, e, fj, cp, tmp, ai, cyv, nl, top)   # cp has B; tmp has big and t
-    big = tmp.big; d = big.d; t = tmp.t
+    d = tmp.big.d; t = tmp.t
     @inbounds for i in 1:nr
         e[i] == typemin(Int) && continue
         n, neg = _crt_words!(d, ai, cyv, i, nl, top)
         n == 0 && continue
-        big.size = neg ? -Cint(n) : Cint(n)
-        ccall((:mpfr_set_z_2exp, :libmpfr), Int32, (Ref{BigFloat}, Ref{BigInt}, Clong, Int32), t, big, e[i] + fj - 2cp.B, _RNDN)
+        _set_words!(t, d, n, neg, e[i] + fj - 2cp.B)
         x = _el(A, r0 + i, c)
         mpfr_sub!(x, x, t)
     end
     nothing
+end
+
+"""
+t ← ±(the integer in the n limbs at d)·2^sc, written directly into t's limbs and truncated to its precision (a multiple
+of 64 bits and at least 64 bits more than the target, so the truncation lies below the final rounding of x − t).
+"""
+@inline function _set_words!(t::BigFloat, d::Ptr{UInt64}, n::Int, neg::Bool, sc::Int)
+    GC.@preserve t begin
+        p = Ptr{UInt8}(_p(t))
+        tl = unsafe_load(Ptr{Clong}(p)) >> 6; td = unsafe_load(Ptr{Ptr{UInt64}}(p + 24))
+        lz = leading_zeros(unsafe_load(d, n))
+        for k in 0:tl-1                                   # limb tl − k of t from limbs n − k and n − k − 1
+            l = n - k
+            hi = l >= 1 ? unsafe_load(d, l) : UInt64(0)
+            lo = l >= 2 ? unsafe_load(d, l - 1) : UInt64(0)
+            unsafe_store!(td, lz == 0 ? hi : (hi << lz) | (lo >> (64 - lz)), tl - k)
+        end
+        unsafe_store!(Ptr{Cint}(p + 8), neg ? Cint(-1) : Cint(1))
+        unsafe_store!(Ptr{Clong}(p + 16), Clong(64n - lz + sc))
+    end
+    t
 end
 
 # Job q (1-based) is (column j, row block starting at i1): columns j0..j1 in order, each with blocks s, s+64, … (s = max(j, rl)).
