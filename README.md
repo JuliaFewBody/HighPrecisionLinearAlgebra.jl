@@ -73,7 +73,16 @@ and `svd_refine` are complete and tested for accuracy but not tuned further. Kno
 
 ## Benchmarks
 
-Time of one Cholesky factorization at M = 1000, in seconds (8 threads, Intel Xeon Gold 6338 with AVX-512 IFMA):
+Time of one Cholesky factorization with `chol_lower_crt_left!`, in seconds (8 threads, Intel Xeon Gold 6338 with
+AVX-512 IFMA):
+
+| M | Float64x4 | BigFloat 256 bits | BigFloat 320 bits | BigFloat 500 bits |
+|---:|---:|---:|---:|---:|
+| 1000 | 0.16 s | 0.21 s | 0.29 s | 0.35 s |
+| 8000 | 17 s | 17 s | 22 s | 30 s |
+| 20000 | 202 s | 251 s | 289 s | 468 s |
+
+Compared with other libraries at M = 1000:
 
 | M = 1000 | Float64x4 | BigFloat 256 bits | BigFloat 320 bits | BigFloat 500 bits |
 |---|---:|---:|---:|---:|
@@ -84,9 +93,8 @@ Time of one Cholesky factorization at M = 1000, in seconds (8 threads, Intel Xeo
 | GenericLinearAlgebra.jl | 30 s | 52 s | 71 s | 69 s |
 
 Arb and GenericLinearAlgebra.jl run on one thread; the Arb column for Float64x4 uses 212 bits and MPLAPACK uses its QD
-back end. FLINT's `nfloat` matrices have no Cholesky factorization, so they are not compared. At M = 8000 this package
-takes 17 s (Float64x4) to 30 s (BigFloat 500 bits). All sizes from 500 to 20000, the method details and how to run the
-benchmarks: [`benchmark/README.md`](benchmark/README.md).
+back end. FLINT's `nfloat` matrices have no Cholesky factorization, so they are not compared. All sizes from 10 to 20000, the
+comparison at other sizes, the method details and how to run the benchmarks: [`benchmark/README.md`](benchmark/README.md).
 
 ## Development
 
