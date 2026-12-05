@@ -135,9 +135,8 @@ largest size measured, not measurements.
 | 20000 | ≈ 27 h | ≈ 8.2 h | 3.4 min | 4.5 min | ≈ 147 |
 
 Below M ≈ 50 the unblocked `chol_lower!` is fastest, and near M = 500 the right-looking `chol_lower_ozaki!` is about
-as fast as the left-looking one; at M = 8000 it takes 35–79 s. The Japanese page
-[`benchmark/README.ja.md`](benchmark/README.ja.md) has all sizes, the right-looking version, the time of each phase
-and of single operations; the scripts are `benchmark/cholesky.jl` and `benchmark/kernels.jl`.
+as fast as the left-looking one; at M = 8000 it takes 35–79 s. The scripts are `benchmark/cholesky.jl` (one
+factorization, with the time of each phase) and `benchmark/kernels.jl` (single operations).
 
 ## Development
 
