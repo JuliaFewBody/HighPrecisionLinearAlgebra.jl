@@ -1,4 +1,4 @@
-# Cost of the individual operations on one thread: julia -t 1 --project=. benchmark/kernels.jl
+# Cost of the individual operations on one thread: julia -t 1 --project=. benchmark/benchmark_kernels.jl
 # Extended-precision arithmetic, and per element: residues, residue products, reconstruction (internal functions).
 using HighPrecisionLinearAlgebra, MultiFloats, LinearAlgebra, Printf
 const HP = HighPrecisionLinearAlgebra
