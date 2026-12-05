@@ -7,7 +7,7 @@ Time of one Cholesky factorization of a dense symmetric positive definite M × M
 - Matrix: S = 2I + R, with R symmetric and its entries uniform in (−1, 1)/M, given at full precision.
 - "est." marks estimates: the time at the largest size measured with that method, scaled as M³.
 
-## This package (`chol_lower_crt_left!`)
+## This package (IFMA, `chol_lower_crt_left!`)
 
 | M | Float64x4 | BigFloat 256 bits | BigFloat 320 bits | BigFloat 500 bits |
 |---:|---:|---:|---:|---:|
@@ -31,8 +31,9 @@ Time of one Cholesky factorization of a dense symmetric positive definite M × M
 
 ### Methods
 
-- **This package**: `chol_lower_crt_left!` with AVX-512 IFMA residue products.
-- **FP64 dgemm path**: `chol_lower_crt_left!(S; ifma=false)`, used on CPUs without AVX-512 IFMA. The result is the same.
+- **This package (IFMA)**: `chol_lower_crt_left!` with AVX-512 IFMA residue products.
+- **This package (FP64)**: `chol_lower_crt_left!(S; ifma=false)`, with Float64 dgemm residue products, used on CPUs
+  without AVX-512 IFMA. The result is the same.
 - **MPLAPACK 3.0.1 `Rpotrf`**: the MPFR back end for BigFloat and the QD back end (`qd_real`, about 212 bits) for
   Float64x4, with OpenMP on 8 threads.
 - **Arb `arb_mat_cho`** (FLINT 3.6.0): ball arithmetic, one thread. The Float64x4 column uses 212 bits.
@@ -43,7 +44,7 @@ FLINT's `nfloat` matrices have no Cholesky factorization, so they are not compar
 
 #### Float64x4
 
-| M | This package | FP64 dgemm path | MPLAPACK `Rpotrf` | Arb `arb_mat_cho` | GenericLinearAlgebra.jl |
+| M | This package (IFMA) | This package (FP64) | MPLAPACK `Rpotrf` | Arb `arb_mat_cho` | GenericLinearAlgebra.jl |
 |---:|---:|---:|---:|---:|---:|
 | 500 | 0.062 s | 0.070 s | 1.8 s | 2.5 s | 3.4 s |
 | 1000 | 0.16 s | 0.22 s | 9.6 s | 19 s | 30 s |
@@ -54,7 +55,7 @@ FLINT's `nfloat` matrices have no Cholesky factorization, so they are not compar
 
 #### BigFloat 256 bits
 
-| M | This package | FP64 dgemm path | MPLAPACK `Rpotrf` | Arb `arb_mat_cho` | GenericLinearAlgebra.jl |
+| M | This package (IFMA) | This package (FP64) | MPLAPACK `Rpotrf` | Arb `arb_mat_cho` | GenericLinearAlgebra.jl |
 |---:|---:|---:|---:|---:|---:|
 | 500 | 0.084 s | 0.082 s | 2.6 s | 2.2 s | 6.3 s |
 | 1000 | 0.21 s | 0.32 s | 18 s | 21 s | 52 s |
@@ -65,7 +66,7 @@ FLINT's `nfloat` matrices have no Cholesky factorization, so they are not compar
 
 #### BigFloat 320 bits
 
-| M | This package | FP64 dgemm path | MPLAPACK `Rpotrf` | Arb `arb_mat_cho` | GenericLinearAlgebra.jl |
+| M | This package (IFMA) | This package (FP64) | MPLAPACK `Rpotrf` | Arb `arb_mat_cho` | GenericLinearAlgebra.jl |
 |---:|---:|---:|---:|---:|---:|
 | 500 | 0.11 s | 0.12 s | 2.5 s | 2.9 s | 8.9 s |
 | 1000 | 0.29 s | 0.37 s | 15 s | 23 s | 71 s |
@@ -76,7 +77,7 @@ FLINT's `nfloat` matrices have no Cholesky factorization, so they are not compar
 
 #### BigFloat 500 bits
 
-| M | This package | FP64 dgemm path | MPLAPACK `Rpotrf` | Arb `arb_mat_cho` | GenericLinearAlgebra.jl |
+| M | This package (IFMA) | This package (FP64) | MPLAPACK `Rpotrf` | Arb `arb_mat_cho` | GenericLinearAlgebra.jl |
 |---:|---:|---:|---:|---:|---:|
 | 500 | 0.14 s | 0.15 s | 3.0 s | 4.2 s | 7.4 s |
 | 1000 | 0.35 s | 0.47 s | 19 s | 36 s | 69 s |

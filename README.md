@@ -86,8 +86,8 @@ Compared with other libraries at M = 1000:
 
 | M = 1000 | Float64x4 | BigFloat 256 bits | BigFloat 320 bits | BigFloat 500 bits |
 |---|---:|---:|---:|---:|
-| This package (`chol_lower_crt_left!`) | 0.16 s | 0.21 s | 0.29 s | 0.35 s |
-| This package, FP64 dgemm path (`ifma=false`) | 0.22 s | 0.32 s | 0.37 s | 0.47 s |
+| This package (IFMA) | 0.16 s | 0.21 s | 0.29 s | 0.35 s |
+| This package (FP64) | 0.22 s | 0.32 s | 0.37 s | 0.47 s |
 | MPLAPACK 3.0.1 `Rpotrf` | 9.6 s | 18 s | 15 s | 19 s |
 | Arb `arb_mat_cho` | 19 s | 21 s | 23 s | 36 s |
 | GenericLinearAlgebra.jl | 30 s | 52 s | 71 s | 69 s |
