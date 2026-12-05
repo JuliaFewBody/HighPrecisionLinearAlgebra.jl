@@ -1,5 +1,5 @@
 # Cholesky timings: julia -t 8 --project=. benchmark/benchmark_cholesky.jl M[,M2,…] TYPE METHOD...
-#   TYPE   = bfN (BigFloat with N bits, e.g. bf320) | x4 (Float64x4)
+#   TYPE   = bfN (BigFloat with N bits, e.g. bf320) | xN (Float64xN, N = 1…4)
 #   METHOD = stdlib (LinearAlgebra.cholesky!, generic, one thread) | elementwise (chol_lower!, unblocked, threaded)
 #            | right (chol_lower_ozaki!) | left (chol_lower_crt_left!, IFMA if available)
 #            | left_dgemm (chol_lower_crt_left!(A; ifma=false))
@@ -10,7 +10,8 @@ using HighPrecisionLinearAlgebra, MultiFloats, LinearAlgebra, Printf
 
 Ms = parse.(Int, split(ARGS[1], ",")); typ = ARGS[2]; methods = ARGS[3:end]
 reps = parse(Int, get(ENV, "REPS", "1"))
-U = startswith(typ, "bf") ? (setprecision(BigFloat, parse(Int, typ[3:end])); BigFloat) : typ == "x4" ? Float64x4 : error("type $typ")
+U = startswith(typ, "bf") ? (setprecision(BigFloat, parse(Int, typ[3:end])); BigFloat) :
+    startswith(typ, "x") ? MultiFloat{Float64,parse(Int, typ[2:end])} : error("type $typ")
 run(m, A; times=nothing) = m == "stdlib" ? issuccess(cholesky!(Hermitian(A, :L))) : m == "elementwise" ? chol_lower!(A) : m == "right" ? chol_lower_ozaki!(A) :
                            m == "left" ? chol_lower_crt_left!(A; times) : m == "left_dgemm" ? chol_lower_crt_left!(A; ifma=false, times) :
                            error("method $m")
@@ -22,7 +23,7 @@ for M in Ms
         end
     end
     for m in methods
-        run(m, fresh(S[1:min(M, 300), 1:min(M, 300)]))                 # compile
+        run(m, fresh(S[1:min(M, 300), 1:min(M, 300)]); times=startswith(m, "left") ? Dict{Symbol,Float64}() : nothing)   # compile
         best = Inf; ph = nothing
         for _ in 1:reps
             A = fresh(S); GC.gc()

@@ -4,47 +4,77 @@ Time of one Cholesky factorization of a dense symmetric positive definite M × M
 
 - Machine: 2 × Intel Xeon Gold 6338 (with AVX-512 IFMA), Julia 1.12.6, 8 threads. The machine is shared, so the
   timings vary with its load.
-- Matrix: S = 2I + R, with R symmetric and its entries uniform in (−1, 1)/M.
-- "about" marks estimates: the time at the largest size measured, scaled as M³.
+- Matrix: S = 2I + R, with R symmetric and its entries uniform in (−1, 1)/M, given at full precision.
+- "est." marks estimates: the time at the largest size measured with that method, scaled as M³.
 
-## Cholesky of this package (`chol_lower_crt_left!`)
+## Methods
 
-| M | Float64x4 | BigFloat 256 bits | BigFloat 320 bits | BigFloat 500 bits |
-|---:|---:|---:|---:|---:|
-| 100 | 0.0053 s | 0.0063 s | 0.0075 s | 0.012 s |
-| 1000 | 0.18 s | 0.23 s | 0.29 s | 0.35 s |
-| 4000 | 3.0 s | 3.3 s | 4.1 s | 5.8 s |
-| 8000 | 17 s | 17 s | 22 s | 30 s |
-| 20000 | 202 s | 251 s | 289 s | 468 s |
+- **This package**: `chol_lower_crt_left!` with AVX-512 IFMA residue products.
+- **FP64 dgemm path**: `chol_lower_crt_left!(S; ifma=false)`, used on CPUs without AVX-512 IFMA. The result is the same.
+- **MPLAPACK 3.0.1 `Rpotrf`**: the MPFR back end for BigFloat and the QD back end (`qd_real`, about 212 bits) for
+  Float64x4, with OpenMP on 8 threads.
+- **Arb `arb_mat_cho`** (FLINT 3.6.0): ball arithmetic, one thread. The Float64x4 column uses 212 bits.
+- **GenericLinearAlgebra.jl** 0.4.2: the fastest of `cholUnblocked!`, `cholBlocked!` and `cholRecursive!` at each size.
+  These routines use one thread.
 
-On CPUs without AVX-512 IFMA the residue products are Float64 dgemms (`ifma=false`); the result is the same, and
-the time at M = 8000 with BigFloat 256 bits is 22 s.
+FLINT's `nfloat` matrices have no Cholesky factorization, so they are not compared.
 
-## Compared with other methods (BigFloat 256 bits)
+## Results
 
-| M | Standard library `cholesky!` (1 thread) | Naive, element by element (`chol_lower!`) | Blocked, right-looking (`chol_lower_ozaki!`) | This package (`chol_lower_crt_left!`) |
-|---:|---:|---:|---:|---:|
-| 100 | 0.036 s | 0.026 s | 0.011 s | 0.0063 s |
-| 1000 | about 43 s | 7.7 s | 0.38 s | 0.23 s |
-| 4000 | about 2800 s | about 490 s | 9.0 s | 3.3 s |
-| 8000 | about 22000 s | about 4000 s | 57 s | 17 s |
-| 20000 | about 340000 s | about 62000 s | about 880 s | 251 s |
+### Float64x4
 
-- Naive: the textbook algorithm, one element at a time with MPFR operations that do not allocate, threaded over
-  columns. It is the fastest for M below about 50.
-- Right-looking: after each block of columns is factored, the whole remaining matrix is updated with matrix products
-  (Ozaki scheme II), and every element of it is rounded back to BigFloat at each update.
-- This package: each block of columns is computed from all the finished columns at once, from their residues, so
-  every element of L is rounded back to BigFloat only once.
+| M | This package | FP64 dgemm path | MPLAPACK `Rpotrf` | Arb `arb_mat_cho` | GenericLinearAlgebra.jl |
+|---:|---:|---:|---:|---:|---:|
+| 500 | 0.062 s | 0.070 s | 1.8 s | 2.5 s | 3.4 s |
+| 1000 | 0.16 s | 0.22 s | 9.6 s | 19 s | 30 s |
+| 2000 | 0.70 s | 0.99 s | 54 s | est. 150 s | est. 240 s |
+| 4000 | 3.0 s | 5.0 s | est. 430 s | est. 1200 s | est. 1900 s |
+| 8000 | 17 s | 23 s | est. 3500 s | est. 9600 s | est. 15000 s |
+| 20000 | 202 s | 270 s | est. 54000 s | est. 150000 s | est. 240000 s |
+
+### BigFloat 256 bits
+
+| M | This package | FP64 dgemm path | MPLAPACK `Rpotrf` | Arb `arb_mat_cho` | GenericLinearAlgebra.jl |
+|---:|---:|---:|---:|---:|---:|
+| 500 | 0.084 s | 0.082 s | 2.6 s | 2.2 s | 6.3 s |
+| 1000 | 0.21 s | 0.32 s | 18 s | 21 s | 52 s |
+| 2000 | 0.85 s | 1.2 s | 125 s | 145 s | est. 410 s |
+| 4000 | 3.3 s | 5.3 s | est. 1000 s | est. 1200 s | est. 3300 s |
+| 8000 | 17 s | 22 s | est. 8000 s | est. 9300 s | est. 27000 s |
+| 20000 | 251 s | 240 s | est. 120000 s | est. 150000 s | est. 410000 s |
+
+### BigFloat 320 bits
+
+| M | This package | FP64 dgemm path | MPLAPACK `Rpotrf` | Arb `arb_mat_cho` | GenericLinearAlgebra.jl |
+|---:|---:|---:|---:|---:|---:|
+| 500 | 0.11 s | 0.12 s | 2.5 s | 2.9 s | 8.9 s |
+| 1000 | 0.29 s | 0.37 s | 15 s | 23 s | 71 s |
+| 2000 | 1.0 s | 1.4 s | 129 s | 167 s | est. 560 s |
+| 4000 | 4.1 s | 6.6 s | est. 1000 s | est. 1300 s | est. 4500 s |
+| 8000 | 22 s | 31 s | est. 8200 s | est. 11000 s | est. 36000 s |
+| 20000 | 289 s | 414 s | est. 130000 s | est. 170000 s | est. 560000 s |
+
+### BigFloat 500 bits
+
+| M | This package | FP64 dgemm path | MPLAPACK `Rpotrf` | Arb `arb_mat_cho` | GenericLinearAlgebra.jl |
+|---:|---:|---:|---:|---:|---:|
+| 500 | 0.14 s | 0.15 s | 3.0 s | 4.2 s | 7.4 s |
+| 1000 | 0.35 s | 0.47 s | 19 s | 36 s | 69 s |
+| 2000 | 1.3 s | 1.8 s | 140 s | 247 s | est. 560 s |
+| 4000 | 5.8 s | 8.9 s | est. 1100 s | est. 2000 s | est. 4400 s |
+| 8000 | 30 s | 50 s | est. 8900 s | est. 16000 s | est. 36000 s |
+| 20000 | 468 s | 660 s | est. 140000 s | est. 250000 s | est. 560000 s |
+The times of this package for M ≤ 2000 were measured on the same day as the other libraries; those for M ≥ 4000 come
+from separate runs.
 
 ## Running
 
 ```shell
-REPS=3 julia -t 8 --project=. benchmark/benchmark_cholesky.jl 1000,8000 bf256 left
+REPS=3 julia -t 8 --project=. benchmark/benchmark_cholesky.jl 1000,8000 bf256 left left_dgemm
 julia -t 1 --project=. benchmark/benchmark_kernels.jl
 ```
 
-`benchmark_cholesky.jl` takes the sizes, the type (`bfN` for BigFloat with N bits, `x4` for Float64x4) and the
+`benchmark_cholesky.jl` takes the sizes, the type (`bfN` for BigFloat with N bits, `xN` for Float64xN) and the
 methods (`stdlib`, `elementwise`, `right`, `left`, `left_dgemm`), and prints the best time of `REPS` runs (default 1)
 and the time of each phase. `benchmark_kernels.jl` prints the cost of the single operations (MPFR arithmetic,
 residues, residue products, reconstruction).
