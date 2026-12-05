@@ -7,7 +7,14 @@ Time of one Cholesky factorization of a dense symmetric positive definite M × M
 - Matrix: S = 2I + R, with R symmetric and its entries uniform in (−1, 1)/M, given at full precision.
 - "est." marks estimates: the time at the largest size measured with that method, scaled as M³.
 
-## This package (IFMA, `chol_lower_crt_left!`)
+## This package (`chol_lower_crt_left!`)
+
+![Time of chol_lower_crt_left! against M for the four types, with IFMA and with FP64 residue products](cholesky.svg)
+
+Solid lines: AVX-512 IFMA residue products (the default on CPUs that have them). Dashed lines: Float64 dgemm residue
+products (`ifma=false`, used on other CPUs).
+
+### IFMA
 
 | M | Float64x4 | BigFloat 256 bits | BigFloat 320 bits | BigFloat 500 bits |
 |---:|---:|---:|---:|---:|
@@ -26,6 +33,26 @@ Time of one Cholesky factorization of a dense symmetric positive definite M × M
 | 12000 | 49 s | 62 s | 74 s | 105 s |
 | 16000 | 86 s | 126 s | 154 s | 226 s |
 | 20000 | 202 s | 251 s | 289 s | 468 s |
+
+### FP64 (`ifma=false`)
+
+| M | Float64x4 | BigFloat 256 bits | BigFloat 320 bits | BigFloat 500 bits |
+|---:|---:|---:|---:|---:|
+| 10 | 0.00043 s | 0.00036 s | 0.00043 s | 0.00057 s |
+| 20 | 0.00072 s | 0.00064 s | 0.00086 s | 0.0010 s |
+| 50 | 0.0021 s | 0.0019 s | 0.0025 s | 0.0042 s |
+| 100 | 0.0050 s | 0.0064 s | 0.0068 s | 0.012 s |
+| 200 | 0.016 s | 0.021 s | 0.024 s | 0.042 s |
+| 500 | 0.070 s | 0.082 s | 0.12 s | 0.15 s |
+| 1000 | 0.22 s | 0.32 s | 0.37 s | 0.47 s |
+| 2000 | 0.99 s | 1.2 s | 1.4 s | 1.8 s |
+| 3000 | 2.3 s | 2.7 s | 3.4 s | 4.5 s |
+| 4000 | 5.0 s | 5.3 s | 6.6 s | 8.9 s |
+| 6000 | 11 s | 13 s | 15 s | 15 s |
+| 8000 | 23 s | 22 s | 31 s | 50 s |
+| 12000 | 61 s | 82 s | 98 s | 148 s |
+| 16000 | 156 s | 172 s | 202 s | 330 s |
+| 20000 | 270 s | 239 s | 414 s | 636 s |
 
 ## Compared with other libraries
 
@@ -62,7 +89,7 @@ FLINT's `nfloat` matrices have no Cholesky factorization, so they are not compar
 | 2000 | 0.85 s | 1.2 s | 125 s | 145 s | est. 410 s |
 | 4000 | 3.3 s | 5.3 s | est. 1000 s | est. 1200 s | est. 3300 s |
 | 8000 | 17 s | 22 s | est. 8000 s | est. 9300 s | est. 27000 s |
-| 20000 | 251 s | 240 s | est. 120000 s | est. 150000 s | est. 410000 s |
+| 20000 | 251 s | 239 s | est. 120000 s | est. 150000 s | est. 410000 s |
 
 #### BigFloat 320 bits
 
@@ -84,7 +111,8 @@ FLINT's `nfloat` matrices have no Cholesky factorization, so they are not compar
 | 2000 | 1.3 s | 1.8 s | 140 s | 247 s | est. 560 s |
 | 4000 | 5.8 s | 8.9 s | est. 1100 s | est. 2000 s | est. 4400 s |
 | 8000 | 30 s | 50 s | est. 8900 s | est. 16000 s | est. 36000 s |
-| 20000 | 468 s | 660 s | est. 140000 s | est. 250000 s | est. 560000 s |
+| 20000 | 468 s | 636 s | est. 140000 s | est. 250000 s | est. 560000 s |
+
 ## Running
 
 ```shell
