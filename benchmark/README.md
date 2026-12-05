@@ -9,7 +9,7 @@ Time of one Cholesky factorization of a dense symmetric positive definite M × M
 
 ## This package (`chol_lower_crt_left!`)
 
-![Time of chol_lower_crt_left! against M for the four types, with IFMA and with FP64 residue products](cholesky.svg)
+![Time of chol_lower_crt_left! against M for the four types, with IFMA and with FP64 residue products](cholesky_time.svg)
 
 Solid lines: AVX-512 IFMA residue products (the default on CPUs that have them). Dashed lines: Float64 dgemm residue
 products (`ifma=false`, used on other CPUs).
