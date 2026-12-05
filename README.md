@@ -73,15 +73,17 @@ and `svd_refine` are complete and tested for accuracy but not tuned further. Kno
 
 ## Benchmarks
 
-Time of one Cholesky factorization with `chol_lower_crt_left!` (8 threads, Intel Xeon Gold 6338 with AVX-512 IFMA):
+Time of one Cholesky factorization with `chol_lower_crt_left!`, in seconds (8 threads, Intel Xeon Gold 6338 with
+AVX-512 IFMA):
 
-| M | BigFloat 320 bits | Float64x4 |
+| M | Float64x4 | BigFloat 256 bits |
 |---:|---:|---:|
-| 1000 | 0.29 s | 0.18 s |
-| 8000 | 22 s | 17 s |
-| 20000 | 4.8 min | 3.4 min |
+| 1000 | 0.18 s | 0.23 s |
+| 8000 | 17 s | 17 s |
+| 20000 | 202 s | 251 s |
 
-Other sizes, precisions and methods, and how to run the benchmarks: [`benchmark/README.md`](benchmark/README.md).
+The standard library's `cholesky!` would take about 22000 s at M = 8000 with BigFloat 256 bits. Other sizes,
+precisions and methods, and how to run the benchmarks: [`benchmark/README.md`](benchmark/README.md).
 
 ## Development
 
