@@ -5,7 +5,7 @@
 # are matrix products (Ozaki or the plain product, chosen by the time model), the diagonal blocks are solved by substitution.
 # As LinearAlgebra's generic method: a zero on a non-unit diagonal throws `SingularException`, and BigFloat results are new
 # objects at the current `precision(BigFloat)` (B's old elements, possibly shared elsewhere, are not changed).
-# `set_matmul!(:generic)` restores LinearAlgebra's own method. Design notes: docs/design/api.md.
+# `set_matmul!(:generic)` restores LinearAlgebra's own method.
 
 const _HPTri{T} = Union{UpperTriangular{T,<:StridedMatrix{T}},LowerTriangular{T,<:StridedMatrix{T}},
                         UnitUpperTriangular{T,<:StridedMatrix{T}},UnitLowerTriangular{T,<:StridedMatrix{T}}}

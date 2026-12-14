@@ -1,4 +1,4 @@
-# Findings of the 2026-12-12 review of the product entry points (docs/design/review_2026-12-12_gemm.md).
+# Findings of the 2026-12-12 review of the product entry points.
 @testset "product entry points: review 2026-12-12" begin
     setprecision(BigFloat, 256) do
         for T in (Float64x2, Float64x4, BigFloat)

@@ -184,7 +184,7 @@ end
 # inline the MPFR header and the limbs. Elements made by arithmetic lie scattered in memory, and reading their limbs
 # waited on memory. The lines are prefetched from the object's address alone (no load, so no wait for the prefetch
 # itself): digits of scattered elements 44 → 9.5 ns per element at 212 bits, 110 → 18 at 400 bits, 1 thread, about
-# as fast as contiguous ones (docs/worklog/2026-12-11_1228.md).
+# as fast as contiguous ones.
 @static if isdefined(Base, :Memory) && fieldcount(BigFloat) == 1 && fieldtype(BigFloat, 1) <: Memory
     @inline _prefetch_addr(a::UInt) = Base.llvmcall(("""declare void @llvm.prefetch.p0(ptr, i32, i32, i32)
         define void @entry(i64 %a) {

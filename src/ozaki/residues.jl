@@ -382,7 +382,7 @@ function _digit_rows!(PC, sg, e, get::G, grp, K, B, nin, pcs, v::Val{false}, fix
         nb = _el_bytes(get(i, 1)); inext = r < length(grp) ? grp[r+1] : i
         for k in 1:K
             # the element 16 ahead in this order (into the next row: the SME rows are only 32 long): scattered BigFloats
-            # 2–5 times faster (docs/worklog/2026-12-11_1228.md)
+            # 2–5 times faster
             kp = k + 16
             kp <= K ? _prefetch_el(get(i, kp), nb) : inext != i && kp - K <= K && _prefetch_el(get(inext, kp - K), nb)
             sg[o+k] = _crt_pieces!(pcs, get(i, k), B, ei, nin, W)

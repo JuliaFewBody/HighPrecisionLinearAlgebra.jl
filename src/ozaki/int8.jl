@@ -20,7 +20,7 @@
 #
 # Precision ceiling: the moduli must cover hi + lo + 3⌈log2 K⌉ + 19 bits (B + B_lo + lk + 3 of `_CrtParams`). The moduli
 # ≤ 256 cover 362.8 bits, so inputs that use all their bits are limited to `_int8_maxbits(K)`: 165 bits at K = 16, 156 at
-# K = 1024, 150 at K = 16384 (docs/design/gpu_port.md). The mixed CRT covers 23479 bits (about 11700-bit inputs), and its
+# K = 1024, 150 at K = 16384. The mixed CRT covers 23479 bits (about 11700-bit inputs), and its
 # Float64 sums of wide products need K·8190² < 2^53. Above either limit `_int8_params` throws.
 
 "Whether n is prime (trial division; the moduli here are below 2^14)."
@@ -29,7 +29,7 @@ _int8_isprime(n::Int) = n >= 2 && all(n % d != 0 for d in 2:isqrt(n))
 """
 The 54 prime powers ≤ 256, largest first (256, 251, 243, 241, …, 169, …, 125, 121, …, 49, …, 19, 17): the largest power
 ≤ 256 of each prime below 2^8. Pairwise coprime with product lcm(1, …, 256) = 2^362.83, the most that any pairwise
-coprime moduli ≤ 256 reach (docs/design/gpu_methods.md).
+coprime moduli ≤ 256 reach.
 """
 const _INT8_PP = sort([maximum(p^k for k in 1:8 if p^k <= 256) for p in 2:256 if _int8_isprime(p)]; rev=true)
 

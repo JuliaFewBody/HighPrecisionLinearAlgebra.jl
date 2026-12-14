@@ -347,7 +347,7 @@ above it; the layout of LAPACK getrf). Row j was swapped with row ipiv[j]. info 
   (about u·max|U[:, c]|, the rows of L have the fixed scale 1), so it is not invariant under scaling the rows of A:
   solves with rows of very different size lose up to the spread of the row sizes (Float64x2, n = 300, half of the rows
   scaled by 2^−40: solve error 7.5·10¹⁰ u against 75 u with `:recursive`; random matrices: 27 u against 58 u). Faster
-  from about n = 200 (n = 1000: 1.5–1.8×, docs/design/factor_theory.md).
+  from about n = 200 (n = 1000: 1.5–1.8×).
 - `:auto` (default): `:left` when it can be taken, min(m, n) ≥ 256 and the row maxima of A lie within 2^12 of each
   other (there `:left` is as accurate as `:recursive`), else `:recursive`.
 """

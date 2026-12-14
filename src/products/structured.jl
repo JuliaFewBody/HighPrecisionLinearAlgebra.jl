@@ -9,7 +9,7 @@
 #   a triangular A skips its zero half, a unit diagonal adds x[k] in the place of the term k.
 #
 # LinearAlgebra (Julia 1.13) has no 5-argument `mul!` methods of its own for these wrappers (they go through the generic
-# `mul!` and internal `_mul!`), so these methods do not create ambiguities with it. Design notes: docs/design/api.md.
+# `mul!` and internal `_mul!`), so these methods do not create ambiguities with it.
 
 const _HPStruct{T} = Union{Symmetric{T,<:StridedMatrix{T}},Hermitian{T,<:StridedMatrix{T}},
                            UpperTriangular{T,<:StridedMatrix{T}},LowerTriangular{T,<:StridedMatrix{T}},

@@ -555,7 +555,7 @@ function qr_mulQ!(B::AbstractMatrix{E}, A::AbstractMatrix{E}, Tm::AbstractMatrix
     order = trans ? blocks : reverse(blocks)
     ws = E[]
     # work arrays of the blocks, made once for BigFloat (2 K n new elements per block took 0.36–0.62 t_g at 4 threads);
-    # Float64xN keeps the arrays per block (made once, x4 at 1 thread was 1.015 times slower; docs/design/t1_qr.md 06:28)
+    # Float64xN keeps the arrays per block (made once, x4 at 1 thread was 1.015 times slower 06:28)
     reuse = _QR_MULQ_WREUSE[] && eltype(B) === BigFloat
     Wb = reuse ? _zeros_like(B, min(K, k), size(B, 2)) : B; W2b = reuse ? _zeros_like(B, min(K, k), size(B, 2)) : B
     tj(k1) = (k2 = min(k1 + K - 1, k); w = k2 - k1 + 1;
@@ -588,7 +588,7 @@ const _QR_MULQ_WREUSE = Ref(true)
 # true: `qr_mulQ!` with more than one thread computes the joined T (`_qr_tjoin`) of up to nthreads blocks at a time, the
 # blocks in parallel (nthreads K² elements kept at once); false: each block's T just before its products (the same
 # values). The T of one block is a few small products that scale poorly over the threads. M = 1000, 4 threads, the T
-# of the 4 blocks: x4 0.0849 → 0.0640 s, BigFloat 512 0.1482 → 0.0957 s (0.34 t_g each; docs/design/t4_theory.md 07:28).
+# of the 4 blocks: x4 0.0849 → 0.0640 s, BigFloat 512 0.1482 → 0.0957 s (0.34 t_g each 07:28).
 # Quiet, whole calls: Q B, Qᵀ B, `qr_Q` 0.958–0.969 (x4), 0.921–0.984 (BigFloat 512), bits equal (docs/design/t1_qr.md 07:58).
 const _QR_TJOIN_PAR = Ref(true)
 

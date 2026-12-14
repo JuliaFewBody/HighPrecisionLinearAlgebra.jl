@@ -1,4 +1,4 @@
-# Findings of the 2026-12-12 review of the factorization entry points (docs/design/review_2026-12-12_factor.md).
+# Findings of the 2026-12-12 review of the factorization entry points.
 @testset "factorization entry points: review 2026-12-12" begin
     HP = HighPrecisionLinearAlgebra
     meths = has_sme() ? (:blocked, :left) : (:blocked,)
@@ -300,7 +300,7 @@ end
     end
 end
 
-# Sizes and arguments checked at the entries (review 2026-12-12 risk 2; docs/design/review_risk2_sizes.md, E1–E21;
+# Sizes and arguments checked at the entries (review 2026-12-12 risk 2, E1–E21;
 # 2026-12-12 16:28). Before: a wrong size reached @inbounds code or raw pointers (reads and writes outside the arrays).
 using HighPrecisionLinearAlgebra: chol_lower!, chol_lower_persist!, chol_lower_ozaki!, chol_lower_crt_left!, llt_solve!,
     lt_solve!, ltri_solve!, trsm_lower_ozaki!, copy_leading!, symv!, shifted_lower!, shifted_lower, diagonal_scale!,

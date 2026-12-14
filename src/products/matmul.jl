@@ -1,6 +1,6 @@
 # LinearAlgebra integration: after `using HighPrecisionLinearAlgebra`, `A * B` and `mul!(C, A, B[, α, β])` for matrices of
 # MultiFloat (Float64x2 … Float64x8) or BigFloat elements use the Ozaki scheme, or the threaded plain product when that is
-# faster (`matmul_method`). Design notes: docs/design/api.md.
+# faster (`matmul_method`).
 #
 # This adds methods to LinearAlgebra.mul! for element types defined elsewhere (type piracy), restricted to dense strided
 # matrices (and their transposes) of one element type; `set_matmul!(:generic)` restores LinearAlgebra's own method.
@@ -43,7 +43,7 @@ end
     matmul_time(T, M, N, K, method) -> seconds
 
 Predicted time of an M×K times K×N product with `gemm_ozaki!` (`:ozaki`) or `gemm_mt!` (`:naive`), from a model
-calibrated on Apple M6 with 8 threads (benchmark/gemm/crossover.jl, docs/design/api.md): the plain product does
+calibrated on Apple M6 with 8 threads (benchmark/gemm/crossover.jl): the plain product does
 M N K multiply-adds at a rate per thread that depends on the type; one Ozaki II call costs a fixed `_OZ_T0`, then
 c(bits)·nm·(M K + K N + M N) for the residues and the reconstruction, and nm M N K / r for the exact products (nm moduli).
 Only meant for choosing a method: errors of ±30% near the crossover cost little.

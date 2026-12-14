@@ -183,7 +183,7 @@ function _sme_res_panel!(P::Vector{Vector{Int16}}, pnl::Int, e, get::G, n::Int, 
         sgv = rt.sg; kn4 = 4cld(kn, 4)                             # groups of 4 inner indices (the last padded with 0)
         # Per prime: (1) the symmetric residues of the chunk into T16, rows padded to kn4 (one long vectorized loop),
         # (2) element (r, 4gl + q + 1) → off + (g0 + gl)·4w + 4(r − 1) + q: 4 Int16 moved as one UInt64. 1.5 times
-        # faster than computing each group of 4 in place (docs/worklog/2026-12-11_1028.md).
+        # faster than computing each group of 4 in place.
         @inbounds for m in 1:nm
             Pm = P[m]; pm = cp.p[m]; pi = cp.pinv[m]
             for r in 1:nr
@@ -259,7 +259,7 @@ end
 """
 Whether to give SME jobs to the efficiency-core unit too (`HPLA_SME_E=1`). Off by default: on an Apple M6 it does
 about 0.06·10^12 int16 multiply-adds per second on data from memory, against 1.1·10^12 on the performance-core unit, so
-the jobs it takes finish last and slow the batch down (docs/design/machine.md).
+the jobs it takes finish last and slow the batch down.
 """
 _sme_use_e() = get(ENV, "HPLA_SME_E", "0") == "1"
 
@@ -299,7 +299,7 @@ const _QOS_UTILITY = UInt32(0x11)
 Run f() with the Julia threads at quality-of-service class utility (macOS), and restore their classes afterwards. The
 SME worker thread is user-interactive: when the Julia threads have the same class (as in a process started from a
 terminal) and keep the performance cores busy, it loses its core, and the SME products drop from 1.1·10^12 to
-0.2–0.5·10^12 multiply-adds per second (docs/design/machine.md). `HPLA_SME_QOS=0` turns this off. Does nothing when the
+0.2–0.5·10^12 multiply-adds per second. `HPLA_SME_QOS=0` turns this off. Does nothing when the
 threads cannot be visited one by one (`@threads :static` inside other threaded code).
 """
 # Calls of `_with_low_qos` that overlap share one lowering: the first saves each thread's QoS and lowers it, the last
@@ -329,10 +329,10 @@ Whether `_with_low_qos` lowers the QoS with `nt` Julia threads: `_QOS_LOWER[]` i
 benchmarks), else only when the Julia threads can fill the fast cores, `nt >= _qos_min_threads()` (the cores that are
 not efficiency cores, 6 on the machine of the studies: 2 Super + 4 Performance). With fewer threads a fast core
 stays free for the SME worker, and lowering only slows the Julia threads, which then decide the time. Lowered / kept, the
-same process alternating, min of 3 (docs/design/t1_product.md, 2026-12-12 18:58): 1 thread, `mul!` 1.17–4.36
+same process alternating, min of 3: 1 thread, `mul!` 1.17–4.36
 (Float64x2, Float64x4, BigFloat 212 at M = 1000 and 2000), `lu!` 4.11, `cholesky!` 4.85, `qr!` 1.22 (Float64x2,
 M = 1000); 4 threads, `mul!` 0.97–3.10, `lu!` 3.12, `cholesky!` 2.36, `qr!` 2.02.
-With 8 threads lowering kept the SME at 1.06·10^12 (docs/design/machine.md) and sped the left factorizations up
+With 8 threads lowering kept the SME at 1.06·10^12 and sped the left factorizations up
 (`_sl_low_qos`).
 """
 _qos_lowers(nt::Integer=Threads.nthreads()) = something(_QOS_LOWER[], nt >= _qos_min_threads())

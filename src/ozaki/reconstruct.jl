@@ -90,7 +90,7 @@ const _CRT_KERNEL = Ref(true)
 acc[i, k] = Σ_{m ≤ nm} a[i, m] c[k, m] for the rows i ≤ nr (rounded up to 8) of a and k ≤ nq, in blocks of 8 rows × 4 digits kept in
 registers and a last block of nq mod 4 digits (only the digits needed: 9 for Float64x2, where blocks of 4 computed 12;
 the kernel 19% faster there, benchmark/gemm/crt_kernel_tail.jl, 2026-12-11). Replaces OpenBLAS for these small products (64 × 31 × 16 for Float64x4): 1.3 times faster
-on one thread and 1.6 times with 8 threads at once, where each OpenBLAS call slowed 2.3 times (docs/worklog/2026-12-11_1258.md).
+on one thread and 1.6 times with 8 threads at once, where each OpenBLAS call slowed 2.3 times.
 The sums are integers below 2^53, exact in any order, so the result equals the dgemm's.
 """
 function _crt_kernel!(acc::Matrix{Float64}, a::Matrix{Float64}, c::Matrix{Float64}, nm::Int, nq::Int, nr::Int=_CRT_RB)

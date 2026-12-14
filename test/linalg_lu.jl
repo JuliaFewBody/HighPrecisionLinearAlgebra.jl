@@ -43,7 +43,7 @@ end
         setprecision(BigFloat, 212) do
             old = (H._TRSM_RES[], H._TRSM_RES_NB[], H._TRSM_RES_ALL[], H._TRSM_RES_PART[], H._TRSM_RES_DROP[])
             try
-                # off by default (07:28: rows far below X's column scale, docs/design/t1_lu.md); on for this testset
+                # off by default (07:28: rows far below X's column scale); on for this testset
                 @test !old[1] && !H._trsm_res_use(Float64x3.(rand(100, 70)), 100)
                 H._TRSM_RES[] = true
                 # the element types: all MultiFloat and BigFloat when on; Float64x2 and Float64x3 only with

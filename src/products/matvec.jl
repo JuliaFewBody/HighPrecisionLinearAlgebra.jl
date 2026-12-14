@@ -1,7 +1,7 @@
 # LinearAlgebra integration, matrix × vector: after `using HighPrecisionLinearAlgebra`, `A * x` and `mul!(y, A, x[, α, β])`
 # for MultiFloat (Float64x2 … Float64x8) or BigFloat elements (A dense strided, or the transpose/adjoint of one) run the
 # plain product in parallel. Every element of A is used once, so the Ozaki scheme, which first turns each element of A
-# into one residue per modulus, cannot be faster here. Design notes: docs/design/api.md.
+# into one residue per modulus, cannot be faster here.
 #
 # The work is cut into blocks of rows and, when there are few rows, of the K terms. The blocks depend only on the sizes
 # and partial sums are added in a fixed order, so the result does not depend on the number of threads.

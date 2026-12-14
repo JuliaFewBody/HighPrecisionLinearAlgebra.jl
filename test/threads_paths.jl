@@ -47,7 +47,7 @@ end
 
 # LU and what is built on it. The recursive path (min(m, n) < 256 here) chooses the method of each trailing product by
 # `matmul_time`, which depends on the thread count, so with `:auto` its bits may differ (Float64x4 n = 200, BigFloat
-# 256 bits n = 60; docs/design/threads_paths.md, 23:58). With the products forced to one method the rest (the
+# 256 bits n = 60). With the products forced to one method the rest (the
 # sub-panel team, the row swaps, the triangular solves split by columns) gives the same bits. The left-looking path
 # (n ≥ 256, SME) uses no `_gemm!`: the same bits with `:auto`.
 function lu_results()
@@ -95,7 +95,7 @@ end
 # the same way. Their Float64 norms (`_colreduce`) fold the columns in order (21:02), so the iterations, the clusters and
 # the bits do not depend on the thread count either. Graded values 10^(−k/2): a cluster of 66 (66² ≥ 4096, so threaded
 # norms in the cluster's problem, which is scaled by its `_frob`); with the per-thread partial sums before, its bits
-# differed between 1 and 4 threads (docs/design/threads_paths.md, 21:02).
+# differed between 1 and 4 threads.
 function refine_results()
     out = Pair{String,UInt}[]; T = Float64x2; n = 80
     old = set_matmul!(:ozaki)

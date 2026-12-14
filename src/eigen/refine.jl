@@ -12,7 +12,7 @@
 # Column reductions over threads for the O(n²) steps of the refinements (one thread took as long as a product for
 # BigFloat at n = 300, 2026-12-12): f(column j) for each j, combined with op.
 # The threads compute the f(j) only; they are folded in column order as with 1 thread, so the result has the same bits
-# for any thread count (2026-12-12 21:02, docs/design/threads_paths.md). Before, each thread's chunk was summed apart:
+# for any thread count (2026-12-12 21:02). Before, each thread's chunk was summed apart:
 # the norms differed by 1–8 ulps between 1 and 4 threads, and a cluster of 64 or more values (whose problem is scaled by
 # `_frob(C)` and has its own norms) gave other λ and X bits (graded values 10^(−k/2), n = 80; same iterations).
 function _colreduce(f, op, A::AbstractMatrix, init::Float64)
@@ -821,7 +821,7 @@ end
 # matrix, and `svd`/`svdvals` of a dense strided matrix, of MultiFloat or BigFloat elements, use the refinements above
 # instead of GenericLinearAlgebra's direct methods (which this package depends on, so they were the methods taken): at
 # n = 300 (Apple M6, 8 threads) `eigen` 0.263 → 0.037 s for Float64x2, 2.85 → 0.106 s for Float64x4, 12.1 → 0.15 s for
-# BigFloat 212, with residuals ‖A V − V Λ‖ / ‖A‖ about 100 times smaller (docs/design/api.md). The results are
+# BigFloat 212, with residuals ‖A V − V Λ‖ / ‖A‖ about 100 times smaller. The results are
 # LinearAlgebra's `Eigen` (values ascending, or by `sortby`) and `SVD` (values descending). Not refined, but
 # GenericLinearAlgebra's methods (through `eigen_mt`, the same bits, threaded, for eigen): with `set_matmul!(:generic)`, with
 # keywords other than `sortby`/`alg` (eigen) or with `full = true`, `atol`/`rtol` (svd), below `_LA_LU_MIN` rows or

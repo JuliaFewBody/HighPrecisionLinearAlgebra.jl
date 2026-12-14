@@ -78,7 +78,7 @@ int16 → int64 outer products, primes below 2^16; see `has_sme`), `:ifma` (x86 
 tensor cores (Int8 residues for pairwise coprime moduli ≤ 256, exact Int32 sums) on the CPU as a reference, up to about
 150–165 bits (fewer for longer K); `:int8_mixed` adds primes below 2^14 split into two Int8 digits (3 Int8 products each,
 Karatsuba) for any precision; `:int8_cuda` runs the Int8 products with cuBLAS after `using CUDA` (not run on a GPU yet; the
-mixed moduli with `HighPrecisionLinearAlgebra._INT8_MIXED[] = true`). See src/ozaki/int8.jl, docs/design/gpu_port.md.
+mixed moduli with `HighPrecisionLinearAlgebra._INT8_MIXED[] = true`). See src/ozaki/int8.jl.
 `times = Dict{Symbol,Float64}()` receives the seconds of each phase (`:residues`, `:products`, `:reconstruction`). With
 `:sme` the products overlap the other phases (their sum exceeds the total); `:stall` is the time the CPU threads waited
 for the SME products.
@@ -199,7 +199,7 @@ SME residue products for C ± A B. A's residues (nm · M · K · 2 bytes, 15 GiB
 primes) are kept whole for all column blocks of B; with B's residues and the sums G they take memory besides A, B and C
 (`_sme_bytes`: 5.0 GB for Float64x4 at M = K = N = 8000). Above the budget (`_SME_MEMFRAC`) they are made for blocks
 of rows of A instead: each block is one call of `_gemm_ozaki_sme_rows!`, which recomputes B's residues (at M = 8000 in
-3 or 5 blocks that extra work stays hidden behind the SME products: 8.1–8.5 s either way, docs/worklog/2026-12-11_0628.md).
+3 or 5 blocks that extra work stays hidden behind the SME products: 8.1–8.5 s either way).
 The input bits, and so the primes and the raise of the scales, come from the whole A and B (`_input_bits`), and row and
 column scales depend only on the row of A and the column of B, so the result is the same bits as without blocks.
 """
@@ -239,7 +239,7 @@ function _gemm_ozaki_sme_rows!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::Ab
     # A's residues are computed (the first na steps) the products of one block of B were shorter than that CPU work and
     # the SME unit idled; with `dual` those steps also multiply by the second block of B (a third buffer for G and B's
     # residues). The last block is split by rows too, so that only a quarter of its reconstruction follows the last
-    # products (docs/worklog/2026-12-10_00.md).
+    # products.
     dual = na > 1 && nb >= 3
     nbuf = dual ? 3 : 2
     pas = [((a - 1) * mp) ÷ na:(a * mp) ÷ na - 1 for a in 1:na]    # panels of A in step a ≤ na
@@ -257,7 +257,7 @@ function _gemm_ozaki_sme_rows!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::Ab
     end
     # The work arrays (about 1.7 GiB for 1024 bits at M = N = K = 2000) come from calloc and are freed at the end: as GC
     # allocations they triggered a full collection in most calls, which costs 0.05–0.15 s when A, B and C hold millions of
-    # BigFloats (docs/worklog/2026-12-08_22.md).
+    # BigFloats.
     PA = [_calloc_array(Int16, mp * astride) for _ in 1:nm]
     PB = [[_calloc_array(Int16, (w ÷ _SME_NR) * bstride) for _ in 1:nm] for _ in 1:nbuf]
     G = [_calloc_array(Int64, _SME_MR * mp, w, nm) for _ in 1:nbuf]
@@ -593,7 +593,7 @@ C_i ← C_i + A_i B_i (C_i − A_i B_i with `sub=true`) for i = 1:length(As), by
 with the same result bits as calling `gemm_ozaki!` once per product.
 
 - With one shared right factor `B`, the A_i are stacked into one tall product, so B's residues are made once
-  (1.8–3.7 times faster than one call per product for 32 products of M = 100–200, docs/design/ozaki1_vs_2.md).
+  (1.8–3.7 times faster than one call per product for 32 products of M = 100–200).
 - With independent B_i on the SME path, products of equal sizes run as the steps of one pipeline: the residues of the next
   product and the reconstruction of the previous one overlap the SME products of the current one (one call of the
   pipeline instead of three stages in a row per product). Other cases call `gemm_ozaki!` once per product.

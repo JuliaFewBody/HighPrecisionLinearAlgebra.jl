@@ -2,7 +2,7 @@
 # columns), modelled on the left-looking LU (lu_left_sme.jl).
 #
 # The recursive solves convert their M-column operands in every off-diagonal product (each level about n·M elements in
-# and out, docs/design/t1_lu.md 02:02). Here the solve is left-looking in block rows of nb:
+# and out 02:02). Here the solve is left-looking in block rows of nb:
 #   - the residues of X (columns, inner index: row of X) are kept as Int16 B panels of the SME kernel; the residues of
 #     each solved block row are made once;
 #   - for block row k, G = T[rows of k, solved rows] · X[solved rows, :] (exact Int64 sums per prime, one SME batch; the
@@ -16,9 +16,9 @@
 # else changes (`_TRSM_RES_RESCALED` counts such columns). So the scale is never far above the rows G updates when the
 # rows grow in the solve direction (graded B in an upper solve), as in the recursion's products. When B's rows grow
 # that way, the X integers get E extra bits and the scales E more headroom (`_trsm_res_extra`), so the rescales and
-# their remaking mostly vanish (docs/design/t1_lu.md, 06:28).
+# their remaking mostly vanish.
 
-# Off by default (docs/design/t1_lu.md, 07:28). It was on from 06:58 to 07:28: with the scales following the solved
+# Off by default. It was on from 06:58 to 07:28: with the scales following the solved
 # rows (`_TRSM_RES_ROWS`, 05:58) and extra bits for growing rows (`_TRSM_RES_EXTRA`, 06:28) the direct solves of random,
 # graded and growing B matched the recursion's accuracy at 0.540–0.868 of its time (M = 1000). But X is rounded at its
 # column scale, so rows of X far below it lose low bits when they stay small: the LU of A with spread rows (L graded
@@ -63,7 +63,7 @@ const _TRSM_RES_DROP = Ref(4)
 "Solves sent to the recursion by `_TRSM_RES_DROP` since load (for tests)."
 const _TRSM_RES_DROPS = Threads.Atomic{Int}(0)
 
-# Element types (docs/design/t1_lu.md, 03:28–04:58): every MultiFloat and BigFloat. Float64x2 and Float64x3: residual
+# Element types: every MultiFloat and BigFloat. Float64x2 and Float64x3: residual
 # and forward error clearly smaller than the recursion's, 0.65–0.94 of its time at M = 1000. Float64x4 and BigFloat
 # with the diagonal blocks in parts (below; with whole 32-row blocks the residual was 1.02–1.06 times the
 # recursion's): residual and forward error medians 0.76–0.99 of the recursion's (5 seeds, n = 400), 0.56–0.89 of its
@@ -77,7 +77,7 @@ _trsm_res_type(::Type{MultiFloat{Float64,N}}) where {N} = N <= 3 || _TRSM_RES_AL
 # Diagonal blocks. Each nb-row diagonal block is solved in parts of `_trsm_res_part(T)` rows (scalar sweeps). The
 # update of the later parts by the earlier ones goes into the exact sums G (the T residues of block row s reach through
 # its diagonal block, the entries not yet solved at zero), so every element is still reconstructed once and the sweeps
-# are no longer than a part (docs/design/t1_lu.md, 04:28). A part of nb rows or more: the whole block in one sweep.
+# are no longer than a part. A part of nb rows or more: the whole block in one sweep.
 # Parts: BigFloat 8 rows, Float64x4 16 (n = 400: residual median 0.76–0.86 and 0.99 of the recursion's; x4 with 8 rows
 # was slower at 4 threads); Float64x2 and Float64x3 the whole block (already more accurate than the recursion).
 "Rows per part of a diagonal block (a multiple of 4) for every element type; 0: by type (`_trsm_res_part`)."

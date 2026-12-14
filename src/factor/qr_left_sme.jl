@@ -3,7 +3,7 @@
 #
 # The blocked `qr_ozaki!` is right-looking: each panel applies its block reflector to the whole trailing matrix C with
 # Ozaki products (W = VᵀC, C −= V W), so the residues of C are made again for every panel, and the products have K = nb or
-# outputs of nb rows (their rate is limited by the conversions, docs/design/factor_theory.md). Here the reflectors of all
+# outputs of nb rows (their rate is limited by the conversions). Here the reflectors of all
 # earlier panels are kept as one compact WY pair Q = I − V T Vᵀ (V m×j unit lower trapezoidal, T j×j upper triangular),
 # with the residues of V and T kept as Int16 in the packed layout of the SME kernel, and a panel p (columns j+1:j+w, still
 # the original columns of A) gets all earlier reflectors at once:
