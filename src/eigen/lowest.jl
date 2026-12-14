@@ -1,7 +1,7 @@
 # Lowest eigenpair of H x = E S x by shifted inverse iteration (P = L⁻¹HL⁻ᵀ is never formed).
 
 """
-    lowest_eig_si(H, S, σ; x0, chol!, maxit=30, rounds=6, tol=10eps, work, lift, etol, etol_dx, prods)
+    lowest_eig_si(H, S, σ; x0, chol!, maxit=30, rounds=6, tol=10eps (of H's elements), work, lift, etol, etol_dx, prods)
         -> (E, x, nit, converged, σ) or nothing
 
 Lowest eigenpair of H x = E S x (H, S symmetric, S positive definite) by shifted inverse iteration x ← (H − σS)⁻¹ S x.
@@ -19,10 +19,20 @@ If no convergence within a round, σ is moved closer (E − gap/f, f = 10, 3, 1.
 - `prods::Ref`: receives (H x, S x) of the final x.
 - `lift = (X, c)`: excited states. With X the converged lower eigenvectors (XᵀSX = I), B = H − σS + c·(SX)(SX)ᵀ moves
   them to E_m − σ + c; for c > σ − E_m, B is positive definite and the iteration converges to the lowest state not in X.
+
+BigFloat: computed at the precision of H's elements, whatever `precision(BigFloat)` is (since 2026-12-12; review #3:
+E and x had the global precision).
 """
 function lowest_eig_si(H::AbstractMatrix{T}, S::AbstractMatrix{T}, σ::T; x0=nothing, chol! = chol_lower!,
-                       maxit::Int=30, rounds::Int=6, tol=10eps(T), work=nothing, lift=nothing, etol=nothing, etol_dx=Inf, prods=nothing) where {T}
-    M = size(H, 1)
+                       maxit::Int=30, rounds::Int=6, tol=nothing, work=nothing, lift=nothing, etol=nothing, etol_dx=Inf, prods=nothing) where {T}
+    T === BigFloat && !isempty(H) && _prec(H) != precision(BigFloat) &&
+        return _at_prec(() -> lowest_eig_si(H, S, σ; x0, chol!, maxit, rounds, tol, work, lift, etol, etol_dx, prods), H)
+    tol === nothing && (tol = 10eps(T))
+    M = LinearAlgebra.checksquare(H)
+    size(S) == (M, M) || throw(DimensionMismatch("S is $(size(S)), H is $M × $M"))
+    work === nothing || size(work) == (M, M) || throw(DimensionMismatch("work is $(size(work)), H is $M × $M"))
+    x0 === nothing || length(x0) == M || throw(DimensionMismatch("x0 has length $(length(x0)), H is $M × $M"))
+    lift === nothing || size(lift[1], 1) == M || throw(DimensionMismatch("lift[1] has $(size(lift[1], 1)) rows, H is $M × $M"))
     SX = lift === nothing ? nothing : reduce(hcat, [symv!(Vector{T}(undef, M), S, lift[1][:, m]) for m in axes(lift[1], 2)])
     fillA!(A, σ) = (shifted_lower!(A, H, S, σ); SX === nothing || add_lowrank_lower!(A, SX, lift[2]); A)
     A = work === nothing ? shifted_lower(H, S, σ) : shifted_lower!(work, H, S, σ)

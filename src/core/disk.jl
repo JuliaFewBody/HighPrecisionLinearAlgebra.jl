@@ -30,6 +30,7 @@ end
 
 Release the pages of a `SymPacked` on disk from the resident memory of the process (dirty pages are written back by
 the kernel later). The pages stay in the page cache (see `evict!`). Does nothing for a matrix in RAM.
+macOS: no effect (MADV_DONTNEED only deactivates the pages of a file mapping; measured 2026-12-12).
 """
 function release_pages!(P::SymPacked)
     spilled(P) || return P
@@ -45,9 +46,10 @@ reads the disk). Does nothing for a matrix in RAM.
 """
 function evict!(P::SymPacked)
     spilled(P) || return P
-    Mmap.sync!(P.buf)                         # dirty pages cannot be dropped before they are written
+    Mmap.sync!(P.buf, _MS_SYNC)               # dirty pages cannot be dropped before they are written
     Mmap.madvise!(P.buf, Mmap.MADV_DONTNEED)
-    ccall(:posix_fadvise, Cint, (Cint, Int64, Int64, Cint), fd(P.io), 0, 0, 4)   # POSIX_FADV_DONTNEED
+    _fadvise_dontneed(fd(P.io), 0, 0)
+    GC.@preserve P _invalidate_pages!(pointer(P.buf), sizeof(P.buf))   # macOS (no posix_fadvise)
     P
 end
 
@@ -56,10 +58,10 @@ _after_pass!(P::SymPacked) = (P.evict && evict!(P); nothing)
 """
 Discard the contents of A on disk (fallocate FALLOC_FL_ZERO_RANGE keeps the space but marks it unwritten, so the next
 access gets zero pages without reading the disk). Called before A is overwritten. A then holds +0. Return false if
-this is not possible (A is unchanged).
+this is not possible (A is unchanged), which is always the case outside Linux.
 """
 function _discard!(A::SymPacked)
-    spilled(A) || return false
+    (spilled(A) && Sys.islinux()) || return false
     Mmap.madvise!(A.buf, Mmap.MADV_DONTNEED)
     r = ccall(:fallocate, Cint, (Cint, Cint, Int64, Int64), fd(A.io), 0x10 | 0x01, 0, sizeof(A.buf))   # ZERO_RANGE | KEEP_SIZE
     r == 0
@@ -73,7 +75,8 @@ function _sync_cols!(A::SymPacked, c1::Int, c2::Int)
     spilled(A) || return nothing
     w1, w2 = _col_words(A, c1, c2)
     a, n = _page_span(pointer(A.buf, w1), 8(w2 - w1 + 1))
-    ccall(:msync, Cint, (Ptr{Cvoid}, Csize_t, Cint), a, n, 4)        # MS_SYNC
+    r = ccall(:msync, Cint, (Ptr{Cvoid}, Csize_t, Cint), a, n, _MS_SYNC) # 4 on Linux, 0x10 on macOS, 0 on FreeBSD
+    systemerror("msync", r != 0)
     nothing
 end
 
@@ -85,7 +88,8 @@ function _drop_cols!(A::SymPacked, c1::Int, c2::Int, evict::Symbol)
     ccall(:madvise, Cint, (Ptr{Cvoid}, Csize_t, Cint), a, n, 4)      # MADV_DONTNEED (shared mapping: contents stay in the file)
     if evict === :cache
         off = Int(a - pointer(A.buf))
-        ccall(:posix_fadvise, Cint, (Cint, Int64, Int64, Cint), fd(A.io), off, n, 4)   # POSIX_FADV_DONTNEED
+        _fadvise_dontneed(fd(A.io), off, n)
+        _invalidate_pages!(a, n)                                     # macOS (no posix_fadvise)
     end
     nothing
 end
@@ -141,7 +145,7 @@ private page with MADV_DONTNEED would lose what was written to it.
 function _privatize_cols!(A::SymPacked, c1::Int, c2::Int)
     spilled(A) || return nothing
     w1, w2 = _col_words(A, c1, c2)
-    ps = UInt(4096)
+    ps = UInt(_pagesize())
     lo = (UInt(pointer(A.buf, w1)) + ps - 1) & ~(ps - 1)              # round inwards
     hi = (UInt(pointer(A.buf, w2)) + 8) & ~(ps - 1)
     hi <= lo && return nothing

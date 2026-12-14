@@ -4,7 +4,8 @@
 
 "Overwrite the lower triangle of A with its Cholesky factor (right-looking). Return false if A is not positive definite."
 function chol_lower!(A::AbstractMatrix{T}) where {T}
-    M = size(A, 1)
+    _bf_outer(A) && return _bf_entry(() -> chol_lower!(A), A)
+    M = LinearAlgebra.checksquare(A)
     @inbounds for k in 1:M
         _chol_pivot!(A, k, M) || return false
         if Threads.nthreads() == 1 || (M - k)^2 < _MIN_WORK
@@ -59,7 +60,8 @@ end
 Same result as `chol_lower!` (bit-identical) using persistent tasks and a barrier.
 """
 function chol_lower_persist!(A::AbstractMatrix{T}; nt::Int=Threads.nthreads(), spinlimit::Int=4096) where {T}
-    M = size(A, 1)
+    _bf_outer(A) && return _bf_entry(() -> chol_lower_persist!(A; nt, spinlimit), A)
+    M = LinearAlgebra.checksquare(A)
     nt = clamp(nt, 1, Threads.nthreads())
     nt == 1 && return chol_lower!(A)
     bar = _Barrier(nt); bad = Threads.Atomic{Bool}(false)
@@ -88,6 +90,48 @@ function _persist_worker!(A::AbstractMatrix, M::Int, t::Int, nt::Int, bar::_Barr
 end
 
 """
+After a failed Cholesky factorization of P (lower): the first column whose diagonal entry is not positive and finite
+(n if none), the `info` of `PosDefException`. The generic method gives the first column whose leading minor fails,
+which can be earlier.
+"""
+function _chol_info(P::AbstractMatrix)
+    n = size(P, 1)
+    for j in 1:n
+        x = P[j, j]
+        (x > 0 && isfinite(x)) || return j
+    end
+    n
+end
+
+"""
+Whether the lower triangle of A in rows r0:M is finite (`_isfin`). The Ozaki Cholesky entries check this first: the
+residue products treat NaN and ±Inf as 0 (review 2026-12-12 14:28, #1: `chol_lower_ozaki!` returned true with NaN in L).
+"""
+_lower_allfinite(A::AbstractMatrix, r0::Int=1) = _lower_code(A, r0) == 0
+
+"""
+The largest `_fincode` in the lower triangle of A, rows r0:M of columns j1:j2: 0 all usable by the residue products,
+1 a NaN or ±Inf, 2 (BigFloat) a finite element with an exponent beyond ±2^40.
+"""
+function _lower_code(A::AbstractMatrix, r0::Int=1, j1::Int=1, j2::Int=size(A, 1))
+    M = size(A, 1)
+    col(j) = maximum(i -> _fincode(_el(A, i, j)), max(j, r0):M; init=0)
+    (Threads.nthreads() == 1 || M < 256) && return maximum(col, j1:j2; init=0)
+    c = Threads.Atomic{Int}(0)
+    Threads.@threads for j in j1:j2
+        c[] < 2 && Threads.atomic_max!(c, col(j))
+    end
+    c[]
+end
+
+# The Ozaki Cholesky entries: NaN or ±Inf (1) fail like the plain algorithm; a finite element with an exponent beyond
+# ±2^40 (2) cannot be held by the residue products: the plain algorithm when nothing is factored yet, else an error.
+_chol_bad(A, code::Int, done::Int) =
+    done == 0 ? chol_lower!(A) : code == 1 ? false :
+    throw(ArgumentError("an element of the lower triangle has a BigFloat exponent beyond ±2^40, which the residue " *
+                        "products cannot hold; factor from done = 0 (the plain chol_lower! is used then)"))
+
+"""
     chol_lower_ozaki!(A; nb=256, leaf=16, ozmin=16, wc=128, done=0, split=0) -> Bool
 
 Right-looking blocked Cholesky that overwrites the lower triangle with L (same contract as `chol_lower!`).
@@ -100,12 +144,18 @@ extended precision in parallel row blocks. Only the leaf diagonal blocks (width 
 Restart (`done = m`): if the leading m×m block holds the factor of A's leading m×m block (computed with the same nb,
 leaf, ozmin) and rows m+1:M are untouched, only the rest is factored; the work is ∝ M³ − m³. The result is
 bit-identical to `chol_lower_ozaki!(A; split=m)` on the whole matrix (panels do not cross column m).
+A lower triangle with NaN or ±Inf (the residue products would read them as 0 and return true with NaN left in L,
+review 2026-12-12 #1): the plain `chol_lower!` when `done = 0`, else false. A finite BigFloat element with an exponent
+beyond ±2^40: the plain `chol_lower!` when `done = 0`, else an ArgumentError (before 12-12 18:00: false).
 """
 function chol_lower_ozaki!(A::AbstractMatrix{T}; nb::Int=256, leaf::Int=16, ozmin::Int=16, wc::Int=128,
                            done::Int=0, split::Int=0) where {T}
-    M = size(A, 1)
+    _bf_outer(A) && return _bf_entry(() -> chol_lower_ozaki!(A; nb, leaf, ozmin, wc, done, split), A)
+    M = LinearAlgebra.checksquare(A)
     0 <= done <= M || throw(ArgumentError("done must be in 0:M"))
+    leaf >= 1 || throw(ArgumentError("leaf = $leaf must be positive"))
     done == M && return true
+    (c = _lower_code(A, done + 1)) == 0 || return _chol_bad(A, c, done)
     brk = max(done, split)
     nb = max(1, min(nb, M))
     ws = T === BigFloat || T <: MultiFloat ? _CrtWS(_nbits(A), nb, M; wc=wc) : nothing

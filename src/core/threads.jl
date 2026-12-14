@@ -20,12 +20,71 @@ function _foreach_tri_cols(f, M::Int)
     nothing
 end
 
-"Split r into nthreads chunks and call f(chunk) in parallel."
+"""
+Split r into nthreads chunks and call f(chunk) in parallel. With `_CHUNK_HELP[]` the calling task takes chunks itself
+(an atomic counter) and then spins only for the chunks other threads started: it does not wait for helper tasks that no
+thread has started (all busy with other tasks) and runs no other task meanwhile (a `wait` may pick a long one). The
+chunks are the same either way, so the results are too.
+"""
 function _foreach_chunk(f, r::AbstractUnitRange)
     n = min(Threads.nthreads(), length(r))
-    @sync for c in Iterators.partition(r, cld(length(r), n))
+    _CHUNK_HELP[] || _CHUNK_SCOPE[] || return @sync for c in Iterators.partition(r, cld(length(r), n))
         Threads.@spawn f(c)
     end
+    cs = collect(Iterators.partition(r, cld(length(r), n)))
+    _help_first(c -> f(cs[c]), length(cs))
+end
+
+const _HELP_FIRST = Ref(true)  # false: a team meets at a barrier (`_team_phases`; tests and A/B)
+# Off: 2026-12-12 22:13 (M6, 4 threads, load 15) the panels of `qr!` x2 and x4 M = 2000 took 1.5 and 1.26 times less
+# in `_geqrt3!` with it, but the whole `qr!` 0.77 and 0.91 times as fast (the caller spins instead of running other tasks)
+const _CHUNK_HELP = Ref(false)
+# true: `_foreach_chunk` as with `_CHUNK_HELP[]` in this scope only (the panels of `method=:left`, `_PANEL_HELP[]`)
+const _CHUNK_SCOPE = Base.ScopedValues.ScopedValue(false)
+# How `_help_first`'s caller waits for chunks still running elsewhere: 0 spin, 1 `yield` (the thread may run other
+# tasks), 2 spin 1024 pauses, then sleep 20 µs at a time (the core is free for other threads; `_PANEL_HELP`).
+# 2026-12-12 23:05 (M6, quiet, 4 threads): BigFloat 512 `qr!` (its team) M = 1000 / 2000 0.970 / 0.977 the time with 2 than 0
+const _HELP_WAIT = Ref(2)
+
+"""
+Run g(c) for c ∈ 1:nc: the calling task and nc − 1 helper tasks take c from an atomic counter; the caller returns once
+every c is done (spinning for those still running elsewhere). A helper that starts after the last c was taken returns.
+The first error is rethrown.
+"""
+function _help_first(g, nc::Int)
+    nc <= 1 && (nc == 1 && g(1); return nothing)
+    next = Threads.Atomic{Int}(1); done = Threads.Atomic{Int}(0); err = Threads.Atomic{Int}(0); errs = Vector{Any}(undef, 1)
+    function take()
+        while (c = Threads.atomic_add!(next, 1)) <= nc
+            try
+                g(c)
+            catch e
+                Threads.atomic_cas!(err, 0, 1) == 0 && (errs[1] = e)
+            finally
+                Threads.atomic_add!(done, 1)
+            end
+        end
+    end
+    for _ in 2:nc; Threads.@spawn take(); end
+    take()
+    _help_wait(done, nc)
+    err[] == 0 || throw(errs[1])
+    nothing
+end
+
+"Wait until done[] ≥ n (`_HELP_WAIT[]`)."
+function _help_wait(done::Threads.Atomic{Int}, n::Int)
+    mode = _HELP_WAIT[]; spins = 0
+    while done[] < n
+        if mode == 1
+            yield()
+        elseif mode == 2 && (spins += 1) > 1024
+            Libc.systemsleep(2e-5); GC.safepoint()
+        else
+            ccall(:jl_cpu_pause, Cvoid, ()); GC.safepoint()
+        end
+    end
+    nothing
 end
 
 "The t-th of nt contiguous ranges of lo:hi with equal Σ (M − j + 1)."
@@ -106,7 +165,40 @@ function _calloc_array(::Type{T}, dims::Int...) where {T}
     unsafe_wrap(Array, Ptr{T}(p), dims; own=false)
 end
 
-_free_array!(A::Array) = (isempty(A) || Libc.free(pointer(A)); nothing)
+const _MMAPPED = Dict{UInt,Int}()           # address => bytes of the arrays from `_mmap_array` (released with munmap)
+const _MMAPPED_LOCK = ReentrantLock()
+const _MMAP_N = Threads.Atomic{Int}(0)       # arrays made by `_mmap_array` (tests)
+
+"""
+A zero-filled array in its own anonymous mapping (not malloc's memory; release with `_free_array!`), for the arrays
+whose pages `_qr_unmap!` maps anew. Doing that to pages of malloc's blocks changed memory malloc manages, a suspect of
+a heap corruption seen on macOS. macOS only (`_calloc_array` elsewhere,
+where nothing is mapped anew).
+"""
+function _mmap_array(::Type{T}, dims::Int...) where {T}
+    Sys.isapple() || return _calloc_array(T, dims...)
+    n = prod(dims) * sizeof(T)
+    n == 0 && return zeros(T, dims...)
+    p = ccall(:mmap, Ptr{Cvoid}, (Ptr{Cvoid}, Csize_t, Cint, Cint, Cint, Int64), C_NULL, n, 3, 0x1000 | 0x0002, -1, 0)
+    p == Ptr{Cvoid}(-1) && throw(OutOfMemoryError())      # PROT_READ|WRITE, MAP_ANON|MAP_PRIVATE (macOS)
+    @lock _MMAPPED_LOCK (_MMAPPED[UInt(p)] = n)
+    Threads.atomic_add!(_MMAP_N, 1)
+    unsafe_wrap(Array, Ptr{T}(p), dims; own=false)
+end
+
+"Release an array from `_calloc_array` (free) or `_mmap_array` (munmap)."
+function _free_array!(A::Array)
+    isempty(A) && return nothing
+    p = UInt(pointer(A))
+    n = @lock _MMAPPED_LOCK pop!(_MMAPPED, p, 0)
+    if n > 0
+        ccall(:munmap, Cint, (Ptr{Cvoid}, Csize_t), Ptr{Cvoid}(p), n) == 0 ||
+            error("munmap failed: ", Libc.strerror(Libc.errno()))
+    else
+        Libc.free(Ptr{Cvoid}(p))
+    end
+    nothing
+end
 
 """
 Number of row blocks r (1..8, ≥ 64 rows each) for nm × r equal dgemm tasks on nt threads: the smallest r with
@@ -119,4 +211,13 @@ function _gemm_split(nm::Int, nt::Int, nr::Int)
         eff(r) >= 0.97 && return r
     end
     argmax(eff, 1:rmax)
+end
+
+"f(), adding its time in seconds to times[key] unless times is nothing."
+@inline _timed(f, times::Nothing, key::Symbol) = f()
+
+function _timed(f, times, key::Symbol)
+    t0 = time_ns(); v = f()
+    times[key] = get(times, key, 0.0) + (time_ns() - t0) / 1e9
+    v
 end

@@ -11,7 +11,8 @@
     chol_lower_ozaki_ooc!(A::SymPacked; budget, nb=256, wc=128, leaf=16, ozmin=16, evict=:cache, private=true) -> Bool
 
 Cholesky factorization of a `SymPacked` on disk (`spill!`, `SymPacked(M; dir)`) within a RAM budget of `budget`
-bytes (the lower triangle is overwritten with L). Bit-identical to `chol_lower_ozaki!(A; nb, wc)`.
+bytes (the lower triangle is overwritten with L). Bit-identical to `chol_lower_ozaki!(A; nb, wc, leaf, ozmin)` with the
+same four values.
 
 Each wide panel is as wide as fits in the budget after two panels being read (a multiple of nb; later wide panels have
 fewer rows and are wider). The budget does not include the residue workspace. The disk reads are about
@@ -22,6 +23,10 @@ M⁴ / (12 × elements of a wide panel).
 - `private`: while a wide panel is factored, map its columns privately (writes go to anonymous memory) and write them to
   the file once at the end. A shared mapping would have the kernel write the dirty pages back repeatedly while the
   previous panels are subtracted.
+
+NaN or ±Inf in the lower triangle: false; a finite element with an exponent beyond ±2^40: an ArgumentError. Each wide
+panel is checked as it is read, so A is then overwritten with the factor up to the wide panel before it, as when false
+is returned for a matrix that is not positive definite (before 12-12 18:00 the whole matrix was read once more first).
 
 It also works on a matrix in RAM (without benefit).
 """
@@ -41,6 +46,14 @@ function chol_lower_ozaki_ooc!(A::SymPacked; budget::Real, nb::Int=256, wc::Int=
                 span = private ? _privatize_cols!(A, s1, s2) : nothing
                 # (1) contributions of the previous panels (left-looking)
                 _read_cols!(scratch[1], A, s1, s2, s1)
+                # NaN, ±Inf (the residue products would read them as 0, review 2026-12-12) and exponents beyond ±2^40,
+                # checked as each wide panel is read: no extra pass over the disk (review 12-12 afternoon R2)
+                c = _lower_code(A, s1, s1, s2)
+                if c != 0
+                    _publish_cols!(A, span, scratch[1])
+                    c == 1 && return false
+                    throw(ArgumentError("an element has a BigFloat exponent beyond ±2^40, which the residue products cannot hold"))
+                end
                 # rows s1:M of panel k are read in order by one task while the previous panel is being used
                 panels = [(k1, min(k1 + nb - 1, s1 - 1)) for k1 in 1:nb:s1-1]
                 rd = isempty(panels) ? nothing : Threads.@spawn _read_cols!(scratch[1], A, panels[1]..., s1)
@@ -70,4 +83,6 @@ function chol_lower_ozaki_ooc!(A::SymPacked; budget::Real, nb::Int=256, wc::Int=
 end
 
 "Width of a wide panel with `rows` rows: the budget minus two panels being read (rows × nb each), a multiple of nb ≥ nb."
-_ooc_width(budget::Real, rows::Int, elb::Int, nb::Int) = max(nb, (floor(Int, (budget - 2rows * nb * elb) / (rows * elb)) ÷ nb) * nb)
+# (the quotient is capped before `floor`: `budget=Inf` or > 1e22 threw InexactError, review 2026-12-12 #7)
+_ooc_width(budget::Real, rows::Int, elb::Int, nb::Int) =
+    max(nb, (floor(Int, min((budget - 2rows * nb * elb) / (rows * elb), typemax(Int) ÷ 4)) ÷ nb) * nb)

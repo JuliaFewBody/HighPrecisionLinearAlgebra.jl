@@ -3,7 +3,9 @@
 
 "y = A x for symmetric A (rows in parallel)."
 function symv!(y, A, x)
-    M = size(A, 1)
+    _bf_outer(y) && return _bf_entry(() -> symv!(y, A, x), y)
+    M = LinearAlgebra.checksquare(A)
+    length(x) == M == length(y) || throw(DimensionMismatch("y has length $(length(y)), A is $M × $M, x has length $(length(x))"))
     if Threads.nthreads() == 1 || M * M < _MIN_WORK
         for i in 1:M; y[i] = _row_dot(A, x, i, M); end
     else
@@ -34,7 +36,9 @@ depend on the number of threads. A dense symmetric `Matrix{BigFloat}` takes the 
 A matrix on disk is read ahead in the order of the blocks by one reader (stream.jl).
 """
 function symv!(y::AbstractVector{BigFloat}, A::Union{SymPacked,Matrix{BigFloat}}, x::AbstractVector{BigFloat})
-    M = size(A, 1); p = _prec(A)
+    _bf_outer(y) && return _bf_entry(() -> symv!(y, A, x), y)
+    M = LinearAlgebra.checksquare(A); p = _prec(A)
+    length(x) == M == length(y) || throw(DimensionMismatch("y has length $(length(y)), A is $M × $M, x has length $(length(x))"))
     nb = min(_SYMV_NBLK, M)
     cuts = [_wsplit(1, M, M, nb, b) for b in 1:nb]
     parts = [PackedMatrix(c2 < c1 ? 0 : M - c1 + 1, c2 < c1 ? 0 : 1; precision=p, malloc=true) for (c1, c2) in cuts]
@@ -90,7 +94,7 @@ end
 "Write H − σS into A (all SymPacked; A's storage is reused). No allocation, columns in parallel."
 function shifted_lower!(A::SymPacked, H::SymPacked, S::SymPacked, σ::BigFloat)
     M = H.M
-    (A.M == M && A.prec == H.prec) || throw(DimensionMismatch("size or precision differs"))
+    (A.M == M == S.M && A.prec == H.prec) || throw(DimensionMismatch("size or precision differs: A $(A.M), H $M, S $(S.M)"))
     if !(spilled(H) || spilled(S) || spilled(A))
         GC.@preserve H S A _foreach_tri_cols(M) do cols
             for j in cols, i in j:M
@@ -126,6 +130,7 @@ shifted_lower(H::SymPacked, S::SymPacked, σ::BigFloat) = shifted_lower!(SymPack
 "Scale H and S in place by D = diag(S)^{-1/2} (H_ij ← D_i H_ij D_j). Return D."
 function diagonal_scale!(H::SymPacked, S::SymPacked)
     M = S.M
+    H.M == M || throw(DimensionMismatch("H is $(H.M) × $(H.M), S is $M × $M"))
     D = [inv(sqrt(S[i, i])) for i in 1:M]
     GC.@preserve H S _foreach_tri_cols(M) do cols
         for j in cols, i in j:M, P in (S, H)
@@ -139,9 +144,14 @@ end
 "Lower triangle of H − σS (upper triangle zero), columns in parallel."
 shifted_lower(H::AbstractMatrix{T}, S::AbstractMatrix{T}, σ::T) where {T} = shifted_lower!(zeros(T, size(H)...), H, S, σ)
 
-"Write the lower triangle of H − σS into A (the upper triangle is untouched)."
+"""
+Write the lower triangle of H − σS into A (the upper triangle is untouched). BigFloat: at the precision of H's elements,
+whatever `precision(BigFloat)` is (since 2026-12-12).
+"""
 function shifted_lower!(A::AbstractMatrix{T}, H::AbstractMatrix{T}, S::AbstractMatrix{T}, σ::T) where {T}
-    M = size(H, 1)
+    T === BigFloat && !isempty(H) && _prec(H) != precision(BigFloat) && return _at_prec(() -> shifted_lower!(A, H, S, σ), H)
+    M = LinearAlgebra.checksquare(H)
+    size(S) == (M, M) && size(A) == (M, M) || throw(DimensionMismatch("A is $(size(A)), H is $M × $M, S is $(size(S))"))
     _foreach_tri_cols(M) do cols
         @inbounds for j in cols, i in j:M
             A[i, j] = H[i, j] - σ * S[i, j]
@@ -156,7 +166,9 @@ end
 Add c·V Vᵀ (V is M×k) to the lower triangle of A. Used to lift converged lower states in inverse iteration (`lift`).
 """
 function add_lowrank_lower!(A::AbstractMatrix{T}, V::AbstractMatrix{T}, c) where {T}
+    _bf_outer(A) && return _bf_entry(() -> add_lowrank_lower!(A, V, c), A)
     M, k = size(V)
+    size(A) == (M, M) || throw(DimensionMismatch("A is $(size(A)), V has $M rows"))
     W = V .* T(c)
     _foreach_tri_cols(M) do cols
         @inbounds for j in cols, i in j:M
@@ -169,7 +181,9 @@ function add_lowrank_lower!(A::AbstractMatrix{T}, V::AbstractMatrix{T}, c) where
 end
 
 function add_lowrank_lower!(A::Union{SymPacked,AbstractMatrix{BigFloat}}, V::AbstractMatrix{BigFloat}, c)
-    M, k = size(V); p = precision(V[1, 1])
+    !(A isa SymPacked) && _bf_outer(A) && return _bf_entry(() -> add_lowrank_lower!(A, V, c), A)
+    M, k = size(V); p = _prec(V)
+    size(A) == (M, M) || throw(DimensionMismatch("A is $(size(A)), V has $M rows"))
     W = [BigFloat(V[i, m] * c; precision=p) for i in 1:M, m in 1:k]
     GC.@preserve A V W _foreach_tri_cols(M) do cols
         @inbounds for j in cols, i in j:M

@@ -6,7 +6,8 @@ Matrix products, Cholesky, LU, QR and triangular solves put their cubic work int
 dgemms of integer residues modulo primes); eigen- and singular value decompositions refine Float64 LAPACK results by
 Ogita–Aishima iterations. Extended-precision inner loops use in-place MPFR operations that do not allocate.
 
-- Products: `gemm_ozaki!`, `mul_ozaki`, `gemm_mt!`
+- Products: `A * B` and `mul!(C, A, B, α, β)` use the Ozaki scheme for MultiFloat and BigFloat matrices (`set_matmul!`,
+  `matmul_method`), also with `Symmetric`/triangular factors, and `A * x`, `mul!(y, A, x, α, β)` a threaded plain product, `A \\ B` and `ldiv!` for triangular A recursive block solves; `gemm_ozaki!` (Ozaki II, SME/IFMA/BLAS residue products), `gemm_ozaki1!` (Ozaki I), `mul_ozaki`, `gemm_mt!`
 - Cholesky: `chol_lower!`, `chol_lower_persist!`, `chol_lower_ozaki!`, `chol_lower_crt_left!`, `chol_lower_ozaki_ooc!`;
   solves `llt_solve!`, `lt_solve!`, `ltri_solve!`, `trsm_lower_ozaki!`
 - LU, QR and inverse: `lu_ozaki!`, `lu_solve!`, `inv_ozaki`, `trsm_lower_unit!`, `trsm_upper!`, `qr_ozaki!`, `qr_mulQ!`, `qr_Q`
@@ -36,29 +37,42 @@ include("ozaki/residues.jl")
 include("ozaki/residue_products.jl")
 include("ozaki/reconstruct.jl")
 include("ozaki/ifma.jl")
+include("ozaki/sme.jl")
+include("ozaki/slices.jl")
+include("ozaki/int8.jl")
 # products: symmetric updates, general products, symmetric matrix operations
 include("products/syrk.jl")
 include("products/gemm.jl")
+include("products/matmul.jl")
+include("products/matvec.jl")
+include("products/structured.jl")
 include("products/symmetric.jl")
 # factor: triangular solves, Cholesky, LU, QR, inverse
 include("factor/triangular.jl")
 include("factor/cholesky.jl")
 include("factor/cholesky_left.jl")
+include("factor/cholesky_left_sme.jl")
 include("factor/cholesky_ooc.jl")
 include("factor/lu.jl")
+include("factor/lu_left_sme.jl")
+include("factor/trsm_res.jl")
 include("factor/qr.jl")
+include("factor/qr_left_sme.jl")
 include("factor/inverse.jl")
+include("factor/ldiv.jl")
 # eigen: eigensolvers
 include("eigen/eigen_mt.jl")
 include("eigen/lowest.jl")
 include("eigen/refine.jl")
 
+include("precompile.jl")
+
 export chol_lower!, chol_lower_persist!, chol_lower_ozaki!, llt_solve!, lt_solve!, ltri_solve!, trsm_lower_ozaki!, copy_leading!
-export chol_lower_crt_left!, has_ifma, chol_lower_ozaki_ooc!, spill!, spilled, release_pages!, evict!
-export gemm_ozaki!, gemm_mt!, mul_ozaki, lu_ozaki!, lu_solve!, trsm_lower_unit!, trsm_upper!, inv_ozaki, qr_ozaki!, qr_mulQ!, qr_Q, eigen_refine, svd_refine
+export chol_lower_crt_left!, has_ifma, has_sme, cpu_features, chol_lower_ozaki_ooc!, spill!, spilled, release_pages!, evict!
+export gemm_ozaki!, gemm_ozaki_batch!, gemm_ozaki1!, gemm_mt!, mul_ozaki, set_matmul!, matmul_method, matmul_time, lu_ozaki!, lu_solve!, trsm_lower_unit!, trsm_upper!, inv_ozaki, qr_ozaki!, qr_mulQ!, qr_Q, eigen_refine, svd_refine
 export eigen_mt, eigen_proj, xtHx_mt
 export lowest_eig_si, shifted_lower, shifted_lower!, add_lowrank_lower!
-export SymPacked, PackedMatrix, sympacked_elbytes, symv!, diagonal_scale!, fresh, release_task_refs
+export SymPacked, PackedMatrix, sympacked_elbytes, symv!, diagonal_scale!, fresh, release_task_refs, set_bigfloat_entry!
 export mpfr_ptr, mpfr_add!, mpfr_sub!, mpfr_mul!, mpfr_mul_si!, mpfr_mul_2si!, mpfr_set!, mpfr_powi!, mpfr_exp!, mpfr_div!,
        mpfr_neg!, mpfr_fma!, mpfr_sqrt!
 

@@ -77,6 +77,12 @@ end
     PElem(pointer(P.buf) + 8 * P.stride * _pidx(P.M, i, j), P.prec)
 end
 
+# A block of a SymPacked (`view(L, r, c)` in the triangular solve and the factorizations): its elements in place, as for
+# the whole matrix. Before (2026-12-12 14:28) each read made a new BigFloat: the residues of the products read every
+# element 2–3 times, 33 MB against 5.4 MB with a dense L (256 bits, M = 400, 64 right-hand sides; 1.27× the time).
+@inline _el(V::SubArray{BigFloat,2,SymPacked,<:Tuple{AbstractUnitRange,AbstractUnitRange}}, i, j) =
+    _el(parent(V), first(V.indices[1]) + i - 1, first(V.indices[2]) + j - 1)
+
 _prec(P::SymPacked) = P.prec
 
 Base.size(P::SymPacked) = (P.M, P.M)
@@ -147,16 +153,100 @@ spilled(::AbstractMatrix) = false
 "Called after each full pass over a matrix (drops the pages of a `SymPacked` on disk with `evict = true`, spill.jl)."
 _after_pass!(A) = nothing
 
-"A copy whose elements are distinct objects (a BigFloat matrix that may be overwritten in place)."
+"""
+    fresh(A)
+
+A copy whose elements are distinct objects (a BigFloat matrix that may be overwritten in place). Each BigFloat element
+keeps its own precision (since 2026-12-12; before, the copy was rounded to `precision(BigFloat)`). For a copy at the
+current precision, use `BigFloat.(A)` or `map(a -> BigFloat(a; precision=p), A)`.
+"""
 fresh(A::AbstractMatrix) = Matrix{eltype(A)}(copy(A))
 
-fresh(A::AbstractMatrix{BigFloat}) = BigFloat[BigFloat(a; precision=precision(a)) + 0 for a in A]
+# Each element keeps its precision (before 2026-12-12 15:28: `BigFloat(a; precision=precision(a)) + 0`, and `+ 0`
+# rounds to precision(BigFloat); review 2026-12-12 #2: the restarted `chol_lower_crt_left!` lost precision this way).
+fresh(A::AbstractMatrix{BigFloat}) = BigFloat[_bf_copy(a, precision(a)) for a in A]
 
 fresh(v::AbstractVector) = Vector{eltype(v)}(copy(v))
 
-fresh(v::AbstractVector{BigFloat}) = BigFloat[BigFloat(a; precision=precision(a)) + 0 for a in v]
+fresh(v::AbstractVector{BigFloat}) = BigFloat[_bf_copy(a, precision(a)) for a in v]           # as the matrix method
 
 fresh(P::SymPacked) = copy(P)
+
+# BigFloat elements and the functions ending in `!` (2026-12-12, decided by the user): MPFR writes results into the
+# existing objects, so a matrix whose elements are shared with another one (`copy(A)` copies references, `fill(x, m, n)`
+# and `zeros(BigFloat, m, n)` repeat one object) would change the other one as well. By default (`:fresh`), each public
+# `!` function therefore first gives the BigFloat array it writes new objects (same values and precisions; unassigned
+# entries stay unassigned), once, at the outermost call (`_BF_INSIDE` marks the calls inside it, also in spawned tasks).
+# `set_bigfloat_entry!(:shared)` skips this for callers that guarantee distinct objects (`fresh`), the earlier behaviour.
+const _BF_ENTRY = Ref(:fresh)
+const _BF_INSIDE = Base.ScopedValues.ScopedValue(false)
+
+"""
+    set_bigfloat_entry!(mode::Symbol) -> previous mode
+
+How functions ending in `!` treat the `BigFloat` arrays they overwrite. `:fresh` (default): they first replace the
+elements by new objects with the same values and precisions, so an argument that shares element objects with another
+array (`copy(A)`, `fill(x, n, n)`, `zeros(BigFloat, n, n)`) is safe and the other array is left unchanged. `:shared`: they
+write into the existing objects; the caller guarantees that every element is a distinct object not referenced
+elsewhere (for example made by `fresh`). MultiFloat and other immutable element types are not affected.
+
+The cost of `:fresh` is one new object per element of the overwritten array, at the outermost call only (Apple M6,
+212 bits, 8 threads: about 3–12 ns per element, 7 ms at n = 1000 against 0.14 s for `lu_ozaki!`; 1 thread 10–30 ns).
+`SymPacked` arguments (`diagonal_scale!`, `shifted_lower!`, `copy_leading!`, `chol_lower_ozaki_ooc!`) are not renewed.
+"""
+function set_bigfloat_entry!(mode::Symbol)
+    mode in (:fresh, :shared) || throw(ArgumentError("mode must be :fresh or :shared, not :$mode"))
+    old = _BF_ENTRY[]; _BF_ENTRY[] = mode
+    old
+end
+
+"Whether a public `!` function must renew the BigFloat array x before its work (and then call itself inside `_bf_entry`)."
+@inline _bf_outer(x) = false
+@inline _bf_outer(x::AbstractArray{BigFloat}) = _BF_ENTRY[] === :fresh && !_BF_INSIDE[]
+@inline _bf_outer(x::SymPacked) = false                     # packed storage: not renewed (see set_bigfloat_entry!)
+@inline _bf_outer(xs::AbstractVector{<:AbstractArray{BigFloat}}) = _BF_ENTRY[] === :fresh && !_BF_INSIDE[]
+
+"Renew the BigFloat arrays among xs, then run f() marked as inside (so nested public calls do not renew again)."
+function _bf_entry(f, xs...)
+    foreach(_bf_renew!, xs)
+    Base.ScopedValues.with(f, _BF_INSIDE => true)
+end
+
+"Run f() marked as inside: for callers that have made the elements new themselves."
+_bf_inside(f) = Base.ScopedValues.with(f, _BF_INSIDE => true)
+
+_bf_copy(x::BigFloat, prec) = (z = BigFloat(; precision=prec); mpfr_set!(z, x); z)
+
+"""
+Run f() with `precision(BigFloat)` set to the precision of A's BigFloat elements when the two differ, so that the
+generic arithmetic inside (also in the tasks it starts: they inherit the setting) rounds at the elements' precision.
+2026-12-12 13:58: with elements of 256 bits under precision(BigFloat) = 128, `eigen_refine` returned λ and X of
+128 bits (residual 2^-125) and `shifted_lower` 128-bit entries. Other element types: f().
+"""
+_at_prec(f, A) = f()
+_at_prec(f, A::AbstractMatrix{BigFloat}) = (p = _prec(A); p == precision(BigFloat) ? f() : setprecision(f, BigFloat, p))
+
+_bf_renew!(x) = x
+"New objects (same value and precision) for the assigned elements of A, in parallel for large A."
+function _bf_renew!(A::AbstractArray{BigFloat})
+    n = length(A); n == 0 && return A
+    f = r -> begin
+        @inbounds for i in r
+            if isassigned(A, i)
+                x = A[i]; A[i] = _bf_copy(x, precision(x))
+            end
+        end
+    end
+    nt = Threads.nthreads()
+    if nt == 1 || n < 2048
+        f(1:n)
+    else
+        @sync for r in Iterators.partition(1:n, cld(n, 4nt))
+            Threads.@spawn f(r)
+        end
+    end
+    A
+end
 
 LinearAlgebra.tril!(P::SymPacked) = P
 
@@ -183,8 +273,8 @@ function copy_leading!(A::SymPacked, L::SymPacked)
 end
 
 function copy_leading!(A::AbstractMatrix{T}, L::AbstractMatrix{T}) where {T}
-    m = size(L, 1)
-    size(A, 1) >= m || throw(DimensionMismatch("A is smaller than L"))
+    m = LinearAlgebra.checksquare(L)
+    size(A, 1) >= m && size(A, 2) >= m || throw(DimensionMismatch("A is $(size(A)), smaller than L ($m × $m)"))
     @inbounds for j in 1:m, i in j:m; A[i, j] = L[i, j]; end
     A
 end

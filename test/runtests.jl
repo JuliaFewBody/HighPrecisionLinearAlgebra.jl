@@ -108,6 +108,10 @@ end
         Pf = fresh(P); @test chol_lower_ozaki!(Pf; nb=64, split=m)
         Q = fresh(P); copy_leading!(Q, Pm); @test chol_lower_ozaki!(Q; nb=64, done=m)
         @test all(Q[i, j] == Pf[i, j] for j in 1:M for i in j:M)
+        # ported from the old private version (runtests.jl:76-78): packed and dense give the same bits; nothing left to do
+        Lf = fresh(A); chol_lower_ozaki!(Lf; nb=64, split=m)
+        @test all(Q[i, j] == Lf[i, j] for j in 1:M for i in j:M)
+        @test chol_lower_ozaki!(fresh(Pf); done=M)
         Lm = fresh(A[1:m, 1:m]); chol_lower_ozaki!(Lm; nb=64)
         C = fresh(A); C[M, M] = -one(BigFloat); copy_leading!(C, Lm)
         @test !chol_lower_ozaki!(C; nb=64, done=m)
@@ -222,6 +226,11 @@ end
         c = lowest_eig_si(H, S, σ; etol=BigFloat(1e-40), etol_dx=1e-33)
         @test c[4] && c[3] <= 3 && c[3] < a[3]
         @test abs(c[1] - a[1]) < 1e-80
+        # ported from the old private version (runtests.jl:278-281): the residual after stopping on etol, and etol_dx = 0
+        # (a strict test on the change of x) runs as far as the default stopping rule and gives the same result
+        @test maximum(abs, Matrix(H) * c[2] - c[1] * (Matrix(S) * c[2])) < 1e-30
+        d = lowest_eig_si(H, S, σ; etol=BigFloat(1e-40), etol_dx=0.0)
+        @test d[1] == a[1] && d[3] == a[3]
     end
     setprecision(BigFloat, 256) do                                 # excited states (lift)
         M = 40
@@ -237,13 +246,21 @@ end
                 X = hcat(X, r[2])
             end
             @test lowest_eig_si(Hm, Sm, (ev[2] + ev[3]) / 2) === nothing
+            # ported from the old private version (runtests.jl:300-301): a shift below E₂ still gives E₃ when E₁ and E₂ are lifted
+            σ = (ev[1] + ev[2]) / 2
+            @test abs(lowest_eig_si(Hm, Sm, σ; lift=(X[:, 1:2], 3 * (σ - ev[1]) + 1))[1] - ev[3]) < 1e-70
         end
     end
 end
 
 @testset "eigen_mt and eigen_proj" begin
     A = Float64x4.(randn(80, 80)); A = A + A'
+    # GenericLinearAlgebra's eigen multiplies by Symmetric matrices, which HPLA's mul! rounds in another order (as accurate):
+    # bit-identical with LinearAlgebra's own products, close otherwise
+    old = HP.set_matmul!(:generic)
     @test eigen_mt(Symmetric(A)).values == eigen(Symmetric(A)).values
+    HP.set_matmul!(old)
+    @test isapprox(eigen_mt(Symmetric(A)).values, eigen(Symmetric(A)).values; rtol=1e-55)
     for uplo in (:U, :L)
         B = BigFloat.(randn(60, 60)); A = Symmetric(B + B', uplo); Y = BigFloat.(randn(60, 2))
         e = eigen_mt(A); r = eigen_proj(A, Y)
@@ -274,6 +291,506 @@ end
         R = setprecision(400) do; big.(C) .+ big.(A) * big.(B); end
         gemm_ozaki!(C, A, B)
         @test maximum(abs.(big.(C) - R)) <= 100 * eps(T) * maximum(abs.(R))
+    end
+end
+
+@testset "matrix products: SME backend and Ozaki scheme I" begin
+    # residue products on SME (if available) and Ozaki scheme I give the same integers as the dgemm residue scheme
+    backends = has_sme() ? (:blas, :sme) : (:blas,)
+    # sizes: tiny, partial panels, several column blocks in the SME pipeline (N = 200); 2200 bits: 16-bit pieces only
+    for (T, bits) in ((Float64x2, 106), (Float64x3, 159), (Float64x4, 212), (BigFloat, 300), (BigFloat, 700), (BigFloat, 2200)),
+        (M, K, N) in ((1, 1, 1), (33, 5, 17), (70, 129, 45), (40, 37, 200))
+        setprecision(BigFloat, T === BigFloat ? bits : 256) do
+            mk(m, n) = T === BigFloat ? (rand(BigFloat, m, n) .- 0.5) .* BigFloat(2) .^ rand(-300:300, m) :
+                                        T.(randn(m, n)) .+ T.(randn(m, n)) .* eps(Float64)
+            A = mk(M, K); B = mk(K, N); M > 1 && (A[2, :] .= 0); N > 2 && (B[:, 3] .= 0)    # zero row and column
+            C0 = HP._zeros_like(A, M, N)
+            ref = gemm_ozaki!(fresh(C0), A, B; backend=:blas)
+            refsub = gemm_ozaki!(fresh(C0), A, B; backend=:blas, sub=true)
+            R = setprecision(() -> big.(A) * big.(B), BigFloat, 2bits + 100)
+            bnd = [BigFloat(2)^(-bits + 1) * (abs(R[i, j]) + maximum(abs, A[i, :]) * maximum(abs, B[:, j])) for i in 1:M, j in 1:N]
+            @test all(abs.(big.(ref) - R) .<= bnd)
+            for be in backends
+                @test gemm_ozaki!(fresh(C0), A, B; backend=be) == ref
+                @test gemm_ozaki!(fresh(C0), A, B; backend=be, sub=true) == refsub
+                @test gemm_ozaki1!(fresh(C0), A, B; backend=be, exact=true) == ref
+                C1 = gemm_ozaki1!(fresh(C0), A, B; backend=be)
+                @test all(abs.(big.(C1) - R) .<= bnd)
+                C2 = gemm_ozaki1!(fresh(C0), A, B; backend=be, sub=true)
+                @test all(abs.(big.(C2) + R) .<= bnd)
+            end
+        end
+    end
+    if has_sme()                       # Ozaki I skips the products of zero slices (inputs with few bits): the same bits
+        for U in (Float64x4, BigFloat)
+            for (A, B) in ((U.(randn(70, 90)), U.(randn(90, 50))), (U.(rand(-5:5, 70, 90)), U.(randn(90, 50)) .+ U.(randn(90, 50)) ./ U(2)^60),
+                           (zeros(U, 70, 90), U.(randn(90, 50))))
+                C0 = U.(randn(70, 50))
+                for sub in (false, true)
+                    @test gemm_ozaki1!(fresh(C0), A, B; backend=:sme, exact=true, sub) == gemm_ozaki!(fresh(C0), A, B; backend=:sme, sub)
+                end
+            end
+        end
+    end
+    if has_sme()                       # A's residues made for blocks of rows (large M): the same bits as all at once
+        for U in (Float64x2, BigFloat)
+            A = U.(randn(150, 70)); B = U.(randn(70, 90)); C0 = U.(randn(150, 90))
+            ref = gemm_ozaki!(fresh(C0), A, B; backend=:sme); refs = gemm_ozaki!(fresh(C0), A, B; backend=:sme, sub=true)
+            try
+                for budget in (1, 70 * 70 * 2 * 4)                     # one panel of A per block; a few panels
+                    HP._SME_A_BYTES[] = budget
+                    @test gemm_ozaki!(fresh(C0), A, B; backend=:sme) == ref
+                    @test gemm_ozaki!(fresh(C0), A, B; backend=:sme, sub=true) == refs
+                end
+            finally
+                HP._SME_A_BYTES[] = 0
+            end
+        end
+    end
+    @test_throws ArgumentError gemm_ozaki!(zeros(Float64x2, 2, 2), ones(Float64x2, 2, 2), ones(Float64x2, 2, 2); backend=:nope)
+    withenv("HPLA_SME" => "0") do
+        @test !has_sme()
+        @test_throws ArgumentError gemm_ozaki!(zeros(Float64x2, 2, 2), ones(Float64x2, 2, 2), ones(Float64x2, 2, 2); backend=:sme)
+    end
+end
+
+@testset "Ozaki II: primes chosen by the bits the inputs use" begin
+    for U in (Float64x4, BigFloat)
+        A1 = U.(randn(60, 80)); B1 = U.(randn(80, 40))                           # Float64 values: 53 bits
+        A2 = U.(rand(-9:9, 60, 80)); B2 = U.(rand(-9:9, 80, 40))
+        A3 = copy(A1); r = 53                                                        # all bits of the type used
+        while r < HP._nbits(A1); A3 .+= U.(randn(60, 80)) .* U(2.0)^-r; r += 53; end
+        nb = HP._nbits(A1)
+        @test all(<(80), HP._input_bits(A1, B1, nb, 80))                            # fewer primes
+        @test HP._input_bits(A2, B2, nb, 80) == (1, 1)
+        @test HP._input_bits(A3, B1, nb, 80)[1] == nb                               # all bits used: unchanged
+        @test HP._input_bits(A3, B1, nb, 80)[2] < 80                                # the other factor: fewer
+        np(ib) = length(HP._crt_offsets(ib, 80; pbits=16)[1].p)
+        @test np(HP._input_bits(A3, B1, nb, 80)) < np((nb, nb))                     # one factor with fewer bits: fewer primes
+        @test np(HP._input_bits(A1, A3', nb, 80)) == np(HP._input_bits(A3, B1, nb, 80))
+        for (A, B) in ((A1, B1), (A2, B2), (A3, B1), (A1, collect(A3')), (A2, collect(A3')), (zeros(U, 60, 80), B1)), sub in (false, true),
+            be in (has_sme() ? (:sme, :blas) : (:blas,))
+            C0 = U.(randn(size(A, 1), size(B, 2)))
+            HP._DATA_BITS[] = false; r0 = gemm_ozaki!(fresh(C0), A, B; sub, backend=be)
+            HP._DATA_BITS[] = true;  r1 = gemm_ozaki!(fresh(C0), A, B; sub, backend=be)
+            @test r1 == r0                                                           # exact inputs: the same bits
+        end
+    end
+end
+
+@testset "SME: MultiFloat residues from the limbs (_limb_res!) = digits + dgemm" begin
+    if has_sme()
+        fullx(U, m, n) = (X = U.(randn(m, n)); r = 53; while r < HP._nbits(X); X .+= U.(randn(m, n)) .* U(2.0)^-r; r += 53; end; X)
+        try
+            for U in (Float64x2, Float64x3, Float64x4), (M, K, N) in ((1, 1, 1), (33, 5, 17), (70, 90, 50))
+                for (A, B) in ((fullx(U, M, K), fullx(U, K, N)), (U.(rand(-9:9, M, K)), U.(rand(-9:9, K, N))),
+                               (fullx(U, M, K) .* U(2.0)^-900, fullx(U, K, N) .* U(2.0)^700)), sub in (false, true)
+                    M > 1 && (A[2, :] .= 0)
+                    C0 = U.(randn(M, N))
+                    HP._LIMB_RES[] = false; r0 = gemm_ozaki!(copy(C0), A, B; backend=:sme, sub)
+                    HP._LIMB_RES[] = true;  r1 = gemm_ozaki!(copy(C0), A, B; backend=:sme, sub)
+                    @test r1 == r0
+                    HP._LIMB_RES[] = false; r2 = gemm_ozaki!(copy(C0), A, B; backend=:blas, sub)   # dgemm primes: 3 parts
+                    HP._LIMB_RES[] = true;  r3 = gemm_ozaki!(copy(C0), A, B; backend=:blas, sub)
+                    @test r3 == r2 == r0
+                end
+            end
+        finally
+            HP._LIMB_RES[] = true
+        end
+    end
+end
+
+@testset "SME residue scratch reused between calls (pool) changes nothing" begin
+    if has_sme()
+        fullx(U, m, n) = (X = U.(randn(m, n)); r = 53; while r < HP._nbits(X); X .+= U.(randn(m, n)) .* U(2.0)^-r; r += 53; end; X)
+        for U in (Float64x2, Float64x4)
+            As = [fullx(U, m, k) for (m, k) in ((5, 7), (64, 64), (33, 90), (1, 1))]; Bs = [fullx(U, k, n) for (k, n) in ((7, 3), (64, 64), (90, 17), (1, 1))]
+            ref = [gemm_ozaki!(zeros(U, size(A, 1), size(B, 2)), A, B; backend=:sme) for (A, B) in zip(As, Bs)]
+            empty!(HP._SME_RT_POOL)                    # fresh scratch, then scratch left by other sizes and types
+            fresh1 = [gemm_ozaki!(zeros(U, size(A, 1), size(B, 2)), A, B; backend=:sme) for (A, B) in zip(As, Bs)]
+            Cs = [zeros(U, size(A, 1), size(B, 2)) for (A, B) in zip(As, Bs)]
+            gemm_ozaki_batch!(Cs, As, Bs; backend=:sme)
+            @test fresh1 == ref && Cs == ref
+            @test length(HP._SME_RT_POOL) <= 4Threads.nthreads()
+        end
+    end
+end
+
+@testset "BigFloat limb prefetch changes nothing (scattered elements)" begin
+    setprecision(BigFloat, 400) do
+        mk(m, n) = [begin x = BigFloat(randn()); for r in 53:53:350; x += BigFloat(randn()) * BigFloat(2)^-r; end; x end for _ in 1:m, _ in 1:n]
+        A = mk(40, 70); B = mk(70, 30); A[3, :] .= 0; A[5, 9] = BigFloat(2)^-300
+        @test HP._prefetch_el(A[1, 1], HP._el_bytes(A[1, 1])) === nothing && HP._prefetch_el(1.0, HP._el_bytes(1.0)) === nothing
+        for bk in (has_sme() ? (:sme, :blas) : (:blas,))
+            @test gemm_ozaki!(zeros(BigFloat, 40, 30), A, B; backend=bk) == gemm_ozaki!(zeros(BigFloat, 40, 30), deepcopy(A), deepcopy(B); backend=bk)
+        end
+    end
+end
+
+@testset "reconstruction with wider digits (Cw, 17–32 bits) = 16-bit digits" begin
+    try
+        for bk in (has_sme() ? (:sme, :blas) : (:blas,)), (U, prec) in ((Float64x2, 0), (Float64x4, 0), (BigFloat, 212), (BigFloat, 400))
+            setprecision(BigFloat, prec == 0 ? 256 : prec) do
+                fullx(m, n) = (X = U.(randn(m, n)); r = 53; while r < HP._nbits(X); X .+= U.(randn(m, n)) .* U(2.0)^-r; r += 53; end; X)
+                cp = bk === :sme ? HP._crt_params(HP._nbits(zeros(U, 1, 1)), 90; pbits=16) : HP._crt_params(HP._nbits(zeros(U, 1, 1)), 90)
+                @test cp.nqw > 0 && 17 <= cp.wbits <= 32 && cp.nqw < cp.nq
+                for (M, K, N) in ((1, 1, 1), (33, 5, 17), (70, 90, 50)), sub in (false, true)
+                    A = fullx(M, K); B = fullx(K, N); M > 1 && (A[2, :] .= 0); C0 = U.(randn(M, N))
+                    HP._CRT32[] = false; r0 = gemm_ozaki!(fresh(C0), A, B; backend=bk, sub)
+                    HP._CRT32[] = true;  r1 = gemm_ozaki!(fresh(C0), A, B; backend=bk, sub)
+                    HP._CRT_KERNEL[] = false; r2 = gemm_ozaki!(fresh(C0), A, B; backend=bk, sub); HP._CRT_KERNEL[] = true
+                    @test r1 == r0 && r2 == r0
+                end
+            end
+        end
+    finally
+        HP._CRT32[] = true; HP._CRT_KERNEL[] = true
+    end
+end
+
+@testset "batched products (gemm_ozaki_batch!)" begin
+    for U in (Float64x2, BigFloat), (M, K, N) in ((40, 30, 50), (100, 64, 16))
+        As = [U.(randn(M, K)) for _ in 1:4]; Bs = [U.(randn(K, N)) for _ in 1:4]; C0 = [U.(randn(M, N)) for _ in 1:4]
+        for sub in (false, true), be in (has_sme() ? (:auto, :blas) : (:auto,))
+            ref = [gemm_ozaki!(fresh(C0[i]), As[i], Bs[i]; sub, backend=be) for i in 1:4]
+            @test gemm_ozaki_batch!(fresh.(C0), As, Bs; sub, backend=be) == ref           # independent B_i
+            refB = [gemm_ozaki!(fresh(C0[i]), As[i], Bs[2]; sub, backend=be) for i in 1:4]
+            @test gemm_ozaki_batch!(fresh.(C0), As, Bs[2]; sub, backend=be) == refB       # shared B (stacked)
+        end
+    end
+    for U in (Float64x4, BigFloat)                          # input bits differing between the products (common primes)
+        full(m, n) = (X = U.(randn(m, n)); r = 53; while r < HP._nbits(X); X .+= U.(randn(m, n)) .* U(2.0)^-r; r += 53; end; X)
+        As = [U.(rand(-9:9, 40, 30)), U.(randn(40, 30)), full(40, 30), U.(randn(40, 30)), full(40, 30)]
+        Bs = [full(30, 20), U.(randn(30, 20)), U.(rand(-9:9, 30, 20)), U.(rand(-9:9, 30, 20)), full(30, 20)]
+        C0 = [U.(randn(40, 20)) for _ in 1:5]
+        for sub in (false, true), idx in (1:5, 1:4, 2:4, [4, 2])
+            HP._DATA_BITS[] = false
+            ref = [gemm_ozaki!(fresh(C0[i]), As[i], Bs[i]; sub) for i in idx]
+            HP._DATA_BITS[] = true
+            @test gemm_ozaki_batch!(fresh.(C0[idx]), As[idx], Bs[idx]; sub) == ref
+        end
+    end
+    As = [Float64x2.(randn(m, 20)) for m in (10, 33)]; Bs = [Float64x2.(randn(20, n)) for n in (7, 40)]   # unequal sizes
+    Cs = [zeros(Float64x2, 10, 7), zeros(Float64x2, 33, 40)]
+    @test gemm_ozaki_batch!(deepcopy(Cs), As, Bs) == [gemm_ozaki!(copy(Cs[i]), As[i], Bs[i]) for i in 1:2]
+    @test gemm_ozaki_batch!(Matrix{Float64x2}[], Matrix{Float64x2}[], Matrix{Float64x2}[]) == Matrix{Float64x2}[]
+    @test_throws DimensionMismatch gemm_ozaki_batch!(Cs, As, reverse(Bs))
+    @test_throws DimensionMismatch gemm_ozaki_batch!(Cs[1:1], As, Bs)
+end
+
+@testset "backend detection and the fallback path" begin
+    f = cpu_features()
+    @test f.sme == has_sme() && f.ifma == has_ifma() && f.neon == (Sys.ARCH === :aarch64)
+    @test f.backend === (has_sme() ? :sme : has_ifma() ? :ifma : :blas)
+    Sys.ARCH === :aarch64 && @test !f.ifma && !f.avx2
+    # with SME and IFMA turned off, :auto falls back to the Float64 dgemm residue products (same result as backend=:blas)
+    withenv("HPLA_SME" => "0", "HPLA_IFMA" => "0") do
+        g = cpu_features()
+        @test !g.sme && !g.ifma && g.backend === :blas
+        A = Float64x2.(rand(30, 20) .- 0.5); B = Float64x2.(rand(20, 25) .- 0.5)
+        C1 = gemm_ozaki!(zeros(Float64x2, 30, 25), A, B); C2 = gemm_ozaki!(zeros(Float64x2, 30, 25), A, B; backend=:blas)
+        @test C1 == C2
+        @test_throws ArgumentError gemm_ozaki!(zeros(Float64x2, 30, 25), A, B; backend=:sme)
+    end
+end
+
+@testset "matrix products: IFMA backend (emulated off x86)" begin
+    # the IFMA residue products give the same integers as the dgemm ones; off x86 the two instructions are emulated
+    withenv("HPLA_IFMA_EMULATE" => "1") do
+        if HP._ifma_ok()
+            km = HP._IFMA_KMAX[]
+            try
+                for (T, bits) in ((Float64x2, 106), (Float64x4, 212), (BigFloat, 300), (BigFloat, 1100)),
+                    (M, K, N) in ((1, 1, 1), (33, 5, 17), (40, 150, 20)), kmax in (4096, 40)   # kmax: reductions inside K
+                    HP._IFMA_KMAX[] = kmax
+                    setprecision(BigFloat, T === BigFloat ? bits : 256) do
+                        mk(m, n) = T === BigFloat ? (rand(BigFloat, m, n) .- 0.5) .* BigFloat(2) .^ rand(-300:300, m) :
+                                                    T.(randn(m, n)) .+ T.(randn(m, n)) .* eps(Float64)
+                        A = mk(M, K); B = mk(K, N); M > 1 && (A[2, :] .= 0); N > 2 && (B[:, 3] .= 0)
+                        C0 = HP._zeros_like(A, M, N)
+                        @test gemm_ozaki!(fresh(C0), A, B; backend=:ifma, wc=12) == gemm_ozaki!(fresh(C0), A, B; backend=:blas)
+                        @test gemm_ozaki!(fresh(C0), A, B; backend=:ifma, sub=true) == gemm_ozaki!(fresh(C0), A, B; backend=:blas, sub=true)
+                    end
+                end
+            finally
+                HP._IFMA_KMAX[] = km
+            end
+            for U in (Float64x4, BigFloat)                     # primes chosen by the input bits (as on the other paths)
+                full(m, n) = (X = U.(randn(m, n)); r = 53; while r < HP._nbits(X); X .+= U.(randn(m, n)) .* U(2.0)^-r; r += 53; end; X)
+                for (A, B) in ((U.(randn(30, 40)), U.(randn(40, 20))), (U.(rand(-9:9, 30, 40)), full(40, 20)),
+                               (full(30, 40), U.(randn(40, 20)))), sub in (false, true)
+                    C0 = U.(randn(30, 20))
+                    HP._DATA_BITS[] = false; r0 = gemm_ozaki!(fresh(C0), A, B; backend=:ifma, sub, wc=12)
+                    HP._DATA_BITS[] = true;  r1 = gemm_ozaki!(fresh(C0), A, B; backend=:ifma, sub, wc=12)
+                    @test r1 == r0
+                    ib = HP._input_bits(A, B, HP._nbits(C0), 40)
+                    @test length(HP._ifma_params(max(ib...), 40; lo=min(ib...)).p) < length(HP._ifma_params(HP._nbits(C0), 40).p)
+                end
+            end
+        end
+    end
+    withenv("HPLA_IFMA_EMULATE" => "0") do
+        HP.has_ifma() || @test_throws ArgumentError gemm_ozaki!(zeros(Float64x2, 2, 2), ones(Float64x2, 2, 2), ones(Float64x2, 2, 2); backend=:ifma)
+    end
+end
+
+include("int8.jl")
+
+@testset "LinearAlgebra integration: mul! and *" begin
+    # reference: the products of the exact values, summed in BigFloat at 4·bits (plain loops, not mul!)
+    function exact(A, B, bits)
+        setprecision(BigFloat, 4bits) do
+            Ab = BigFloat.(A); Bb = BigFloat.(B); M, K = size(Ab); N = size(Bb, 2)
+            [sum(Ab[i, k] * Bb[k, j] for k in 1:K) for i in 1:M, j in 1:N]
+        end
+    end
+    # error relative to the row and column maxima, in units of 2^-bits
+    function relerr(C, R, A, B, bits)
+        setprecision(BigFloat, 4bits) do
+            ma = [maximum(abs, BigFloat.(A[i, :])) for i in axes(A, 1)]; mb = [maximum(abs, BigFloat.(B[:, j])) for j in axes(B, 2)]
+            maximum(abs(BigFloat(C[i, j]) - R[i, j]) / (ma[i] * mb[j] * size(A, 2)) for i in axes(C, 1), j in axes(C, 2)) * BigFloat(2)^bits
+        end
+    end
+    old = HP.set_matmul!(:auto)
+    try
+        for (T, bits) in ((Float64x2, 106), (Float64x4, 212), (BigFloat, 300))
+            setprecision(BigFloat, T === BigFloat ? bits : 256) do
+                for (M, K, N) in ((1, 1, 1), (3, 5, 4), (40, 70, 50), (64, 33, 64))
+                    A = T.(randn(M, K)); B = T.(randn(K, N))
+                    R = exact(A, B, bits)
+                    @test HP.matmul_method(T, M, N, K) in (:ozaki, :naive)
+                    C = A * B
+                    @test C isa Matrix{T} && size(C) == (M, N)
+                    @test relerr(C, R, A, B, bits) < 8
+                    # transposes and views
+                    At = Matrix(transpose(A)); Bt = Matrix(transpose(B))
+                    @test relerr(transpose(At) * B, R, A, B, bits) < 8
+                    @test relerr(A * Bt', R, A, B, bits) < 8
+                    @test relerr(view(A, :, :) * view(B, :, :), R, A, B, bits) < 8
+                    # 5-argument mul!: C ← α A B + β C
+                    C0 = T.(randn(M, N))
+                    for (α, β) in ((1, 0), (-1, 1), (2.5, -0.5), (0, 3))
+                        C1 = T === BigFloat ? [BigFloat(x) for x in C0] : copy(C0)
+                        mul!(C1, A, B, α, β)
+                        R1 = setprecision(() -> [α * R[i, j] + β * BigFloat(C0[i, j]) for i in 1:M, j in 1:N], BigFloat, 4bits)
+                        @test relerr(C1, R1, A, B, bits) < 8 + 4abs(β)
+                    end
+                    for mode in (:ozaki, :naive, :generic)
+                        HP.set_matmul!(mode)
+                        @test relerr(A * B, R, A, B, bits) < (mode === :ozaki ? 8 : 4K + 8)
+                    end
+                    HP.set_matmul!(:auto)
+                end
+            end
+        end
+        # BigFloat: new element objects at the current precision; references to old elements keep their values
+        setprecision(BigFloat, 200) do
+            A = BigFloat.(randn(40, 40)); B = BigFloat.(randn(40, 40)); C = BigFloat.(ones(40, 40))
+            x = C[1, 1]; mul!(C, A, B)
+            @test x == 1 && C[1, 1] !== x
+            @test precision(C[2, 3]) == 200
+            C2 = setprecision(() -> A * B, BigFloat, 120)
+            @test precision(C2[1, 1]) == 120
+            u = BigFloat(7); D = fill(u, 40, 40)       # one object in every element
+            mul!(D, A, B, 1, 1)
+            @test u == 7 && D[1, 1] !== D[1, 2]
+        end
+        # the time model: plain products for tiny matrices, Ozaki for large ones, and a crossover in between
+        for T in (Float64x2, Float64x4, BigFloat)
+            @test matmul_method(T, 8, 8, 8) === :naive && matmul_method(T, 1000, 1000, 1000) === :ozaki
+            @test matmul_method(T, 0, 10, 10) === :naive
+            @test matmul_time(T, 500, 500, 500, :ozaki) > 0 && matmul_time(T, 500, 500, 500, :naive) > 0
+        end
+        @test_throws ArgumentError matmul_time(Float64x2, 10, 10, 10, :fast)
+        A = Float64x2.(randn(40, 40))
+        @test_throws ArgumentError mul!(A, A, A)
+        @test_throws DimensionMismatch mul!(zeros(Float64x2, 3, 3), Float64x2.(randn(3, 4)), Float64x2.(randn(3, 3)))
+        @test_throws ArgumentError HP.set_matmul!(:fast)
+        # no method ambiguities introduced in LinearAlgebra.mul!
+        amb = filter(p -> any(m -> m.module === HighPrecisionLinearAlgebra, p), Test.detect_ambiguities(HighPrecisionLinearAlgebra, LinearAlgebra))
+        isempty(amb) || foreach(println, amb)
+        @test isempty(amb)
+    finally
+        HP.set_matmul!(old)
+    end
+end
+
+@testset "LinearAlgebra integration: matrix × vector" begin
+    # reference: Σ_k A[i,k] x[k] of the exact values at 4·bits; error relative to Σ_k |A[i,k]| |x[k]|, in units of 2^-bits
+    exact(A, x, bits) = setprecision(() -> [sum(BigFloat(A[i, k]) * BigFloat(x[k]) for k in axes(A, 2); init=BigFloat(0)) for i in axes(A, 1)], BigFloat, 4bits)
+    function relerr(y, r, A, x, bits)
+        isempty(y) && return 0.0
+        setprecision(BigFloat, 4bits) do
+            Float64(maximum(abs(BigFloat(y[i]) - r[i]) / max(sum(abs(BigFloat(A[i, k]) * BigFloat(x[k])) for k in axes(A, 2); init=BigFloat(0)), floatmin(Float64))
+                            for i in eachindex(y)) * BigFloat(2)^bits)
+        end
+    end
+    old = HP.set_matmul!(:auto)
+    try
+        for (T, bits) in ((Float64x2, 106), (Float64x4, 212), (BigFloat, 300))
+            setprecision(BigFloat, T === BigFloat ? bits : 256) do
+                # sizes cover: one block, several row blocks, few rows with the K terms split, and empty dimensions
+                for (M, K) in ((1, 1), (5, 3), (300, 40), (40, 3000), (600, 1100), (0, 5), (5, 0))
+                    A = T.(randn(M, K)); x = T.(randn(K))
+                    r = exact(A, x, bits); tol = 2K + 8
+                    y = A * x
+                    @test y isa Vector{T} && length(y) == M
+                    @test relerr(y, r, A, x, bits) < tol
+                    At = Matrix(transpose(A))
+                    @test relerr(transpose(At) * x, r, A, x, bits) < tol
+                    @test relerr(At' * x, r, A, x, bits) < tol
+                    @test relerr((x' * At)', r, A, x, bits) < tol
+                    # strided views of A, x and y
+                    xx = T.(randn(2K)); xx[1:2:end] .= x
+                    yy = T === BigFloat ? [BigFloat(0) for _ in 1:3M] : zeros(T, 3M)
+                    mul!(view(yy, 1:3:3M), view(A, :, :), view(xx, 1:2:2K))
+                    @test relerr(yy[1:3:end], r, A, x, bits) < tol
+                    # y ← α A x + β y
+                    y0 = T.(randn(M))
+                    for (α, β) in ((1, 0), (-1, 1), (2.5, -0.5), (0, 3), (-1, 0))
+                        y1 = T === BigFloat ? [BigFloat(v) for v in y0] : copy(y0)
+                        mul!(y1, A, x, α, β)
+                        r1 = setprecision(() -> [α * r[i] + β * BigFloat(y0[i]) for i in 1:M], BigFloat, 4bits)
+                        @test relerr(y1, r1, A, x, bits) < abs(α) * tol + 4abs(β) + 4
+                    end
+                    # the same result as LinearAlgebra's generic method (to its own rounding error)
+                    HP.set_matmul!(:generic)
+                    yg = A * x
+                    HP.set_matmul!(:auto)
+                    @test relerr(yg, r, A, x, bits) < tol
+                end
+            end
+        end
+        # BigFloat: new element objects at the current precision
+        setprecision(BigFloat, 200) do
+            A = BigFloat.(randn(30, 20)); x = BigFloat.(randn(20)); u = BigFloat(7); y = fill(u, 30)
+            mul!(y, A, x, 1, 1)
+            @test u == 7 && y[1] !== y[2] && precision(y[3]) == 200
+            y2 = setprecision(() -> A * x, BigFloat, 120)
+            @test precision(y2[1]) == 120
+        end
+        # errors
+        A = Float64x2.(randn(20, 20)); x = Float64x2.(randn(20))
+        @test_throws ArgumentError mul!(x, A, x)
+        @test_throws DimensionMismatch mul!(zeros(Float64x2, 3), Float64x2.(randn(3, 4)), Float64x2.(randn(3)))
+        # the K-split is fixed by the sizes: the same bits as a serial evaluation of the same blocks
+        B = Float64x2.(randn(40, 4000)); z = Float64x2.(randn(4000))
+        nrb, nkb = HP._mv_blocks(40, 4000); kc = cld(4000, nkb)
+        ref = [sum(sum((B[i, k] * z[k] for k in (b - 1) * kc + 1 : min(b * kc, 4000)); init=zero(Float64x2)) for b in 1:nkb) for i in 1:40]
+        @test nkb > 1 && B * z == ref
+    finally
+        HP.set_matmul!(old)
+    end
+end
+
+@testset "LinearAlgebra integration: symmetric and triangular" begin
+    wraps = (A -> Symmetric(A, :U), A -> Symmetric(A, :L), A -> Hermitian(A, :L), UpperTriangular, LowerTriangular,
+             UnitUpperTriangular, UnitLowerTriangular)
+    # reference at 4·bits from the dense matrices (structural zeros and unit diagonals written out)
+    ex(A, B, bits) = setprecision(() -> BigFloat.(Matrix(A)) * BigFloat.(Matrix(B)), BigFloat, 4bits)
+    function err(C, R, bits)        # largest error relative to the largest reference element, in units of 2^-bits
+        setprecision(BigFloat, 4bits) do
+            Float64(maximum(abs.(BigFloat.(C) .- R)) / max(maximum(abs.(R)), floatmin(Float64)) * BigFloat(2)^bits)
+        end
+    end
+    old = HP.set_matmul!(:auto)
+    try
+        for (T, bits) in ((Float64x2, 106), (Float64x4, 212), (BigFloat, 300))
+            setprecision(BigFloat, T === BigFloat ? bits : 256) do
+                for n in (1, 7, 90, 300)
+                    P = T.(randn(n, n)); B = T.(randn(n, 5)); x = T.(randn(n)); D = T.(randn(n, n))
+                    for w in wraps
+                        S = w(P)
+                        @test err(S * B, ex(S, B, bits), bits) < 8n
+                        @test err(S * D, ex(S, D, bits), bits) < 8n
+                        @test err(D * S, ex(D, S, bits), bits) < 8n
+                        @test err(S * S, ex(S, S, bits), bits) < 8n
+                        @test err(transpose(D) * S, ex(transpose(D), S, bits), bits) < 8n
+                        y = S * x
+                        @test y isa Vector{T} && err(y, vec(ex(S, reshape(x, n, 1), bits)), bits) < 8n
+                        y0 = T.(randn(n)); y1 = T === BigFloat ? [BigFloat(v) for v in y0] : copy(y0)
+                        mul!(y1, S, x, 2.5, -0.5)
+                        r = setprecision(() -> 2.5 .* vec(ex(S, reshape(x, n, 1), bits)) .- 0.5 .* BigFloat.(y0), BigFloat, 4bits)
+                        @test err(y1, r, bits) < 16n
+                        C0 = T.(randn(n, 5)); C1 = T === BigFloat ? [BigFloat(v) for v in C0] : copy(C0)
+                        mul!(C1, S, B, -1, 1)
+                        @test err(C1, setprecision(() -> BigFloat.(C0) .- ex(S, B, bits), BigFloat, 4bits), bits) < 16n
+                    end
+                end
+            end
+        end
+        # the vector product adds each row's terms in increasing k (the same bits as a plain left-to-right sum)
+        P = Float64x2.(randn(40, 40)); x = Float64x2.(randn(40))
+        for w in wraps
+            S = w(P)
+            @test S * x == Float64x2[sum((HP._st_el(S, i, k, zero(Float64x2), one(Float64x2)) * x[k] for k in 1:40); init=zero(Float64x2)) for i in 1:40]
+        end
+        A = Float64x2.(randn(20, 20))
+        @test_throws ArgumentError mul!(A, Symmetric(A), Float64x2.(randn(20, 20)))
+        @test_throws DimensionMismatch Symmetric(A) * Float64x2.(randn(3, 3))
+        HP.set_matmul!(:generic)
+        @test Symmetric(A) * A ≈ Matrix(Symmetric(A)) * A
+        HP.set_matmul!(:auto)
+        amb = filter(p -> any(m -> m.module === HighPrecisionLinearAlgebra, p), Test.detect_ambiguities(HighPrecisionLinearAlgebra, LinearAlgebra))
+        isempty(amb) || foreach(println, amb)
+        @test isempty(amb)
+    finally
+        HP.set_matmul!(old)
+    end
+end
+
+@testset "LinearAlgebra integration: triangular solves" begin
+    # normwise backward error ‖A x − b‖ / (‖A‖ ‖x‖) in units of 2^-bits, at 4·bits
+    function berr(A, x, b, bits)
+        setprecision(BigFloat, 4bits) do
+            Ab = BigFloat.(Matrix(A)); xb = reshape(BigFloat.(x), size(x, 1), :); bb = reshape(BigFloat.(b), size(b, 1), :)
+            Float64(opnorm(Ab * xb - bb, Inf) / (opnorm(Ab, Inf) * opnorm(xb, Inf)) * BigFloat(2)^bits)
+        end
+    end
+    wraps = (UpperTriangular, LowerTriangular, UnitUpperTriangular, UnitLowerTriangular)
+    old = HP.set_matmul!(:auto)
+    try
+        for (T, bits) in ((Float64x2, 106), (Float64x4, 212), (BigFloat, 300))
+            setprecision(BigFloat, T === BigFloat ? bits : 256) do
+                for n in (1, 7, 90, 300)
+                    P = T.(randn(n, n) ./ sqrt(n)) + 2I          # well conditioned triangles
+                    b = T.(randn(n)); B = T.(randn(n, 5))
+                    for w in wraps
+                        A = w(P)
+                        x = A \ b
+                        @test x isa Vector{T} && berr(A, x, b, bits) < 4n + 8
+                        X = A \ B
+                        @test X isa Matrix{T} && berr(A, X, B, bits) < 4n + 8
+                        b1 = T === BigFloat ? [BigFloat(v) for v in b] : copy(b)
+                        ldiv!(A, b1)
+                        @test berr(A, b1, b, bits) < 4n + 8
+                        bb = T.(randn(2n)); bb[1:2:end] .= b; C = similar(B)
+                        @test berr(A, ldiv!(view(similar(bb), 1:2:2n), A, view(bb, 1:2:2n)), b, bits) < 4n + 8
+                        @test berr(A, ldiv!(C, A, B), B, bits) < 4n + 8
+                        HP.set_matmul!(:generic); xg = A \ b; HP.set_matmul!(:auto)
+                        @test berr(A, xg, b, bits) < 4n + 8
+                    end
+                end
+            end
+        end
+        setprecision(BigFloat, 200) do                     # BigFloat: new objects, the old ones keep their values
+            P = BigFloat.(randn(40, 40) ./ sqrt(40)) + 2I; u = BigFloat(7); b = fill(u, 40)
+            x = UpperTriangular(P) \ b
+            @test u == 7 && x[1] !== x[2] && precision(x[3]) == 200
+            ldiv!(LowerTriangular(P), b)
+            @test u == 7 && b[1] !== b[2]
+        end
+        P = Float64x2.(randn(20, 20)); P[5, 5] = 0
+        @test_throws SingularException UpperTriangular(P) \ Float64x2.(randn(20))
+        @test_throws SingularException ldiv!(LowerTriangular(P), Float64x2.(randn(20, 3)))
+        @test UnitUpperTriangular(P) \ ones(Float64x2, 20) isa Vector{Float64x2}
+        @test_throws DimensionMismatch UpperTriangular(P) \ Float64x2.(randn(3))
+        amb = filter(p -> any(m -> m.module === HighPrecisionLinearAlgebra, p), Test.detect_ambiguities(HighPrecisionLinearAlgebra, LinearAlgebra))
+        isempty(amb) || foreach(println, amb)
+        @test isempty(amb)
+    finally
+        HP.set_matmul!(old)
     end
 end
 
@@ -334,12 +851,28 @@ end
         U, σ, V, _ = svd_refine(A)
         @test maximum(abs.(σ - s0) ./ s0) <= 1e-50
         @test fro(A - U * Diagonal(σ) * V') <= 1e4 * u * fro(A)
-        # Float64x4, eigenvalues from 1 down to 1e-40: S must be symmetrized or X loses orthogonality and oscillates
-        Q = Float64x4.(orth(n)); Q = Float64x4.(BigFloat.(qr_Q(Q, qr_ozaki!(Q))))
+        # Float64x4, eigenvalues from 1 down to 1e-40: S must be symmetrized or X loses orthogonality and oscillates.
+        # Seeded here (alone the testset drew another Q). Both product methods: `mul_ozaki` takes the plain product
+        # (`gemm_mt!`) for n = 40 with 4 threads; its rounding (u‖H‖) divided by gaps of 1e-40 left corrections of 1e-28
+        # and orthogonality 4e7 u after 30 iterations before the final step of eigen_refine (T8, 2026-12-12).
+        Random.seed!(8); Q = Float64x4.(orth(n)); Q = Float64x4.(BigFloat.(qr_Q(Q, qr_ozaki!(Q))))
         H = Q * Diagonal(Float64x4.(s0)) * Q'; H = (H + H') / 2
-        λ, X, info = eigen_refine(H)
         ux = Float64(eps(Float64x4))
-        @test info.iters <= 8 && fro(X' * X - I) <= 1e3 * ux && fro(H * X - X * Diagonal(λ)) <= 1e3 * ux * fro(H)
+        for mm in (:ozaki, :naive)
+            λ, X, info = try HP._MATMUL[] = mm; eigen_refine(H) finally HP._MATMUL[] = :auto end
+            @test info.iters <= 8 && fro(X' * X - I) <= 1e3 * ux && fro(H * X - X * Diagonal(λ)) <= 1e3 * ux * fro(H)
+        end
+        # Float64x2, the same eigenvalues (below u‖H‖ from 1e−32 on): with plain products the 6th correction is noise of
+        # 2e−4, which left orthogonality 3e24 u before eigen_refine re-orthogonalized after it (design/t1_eigen.md 19:58).
+        for seed in (8, 1, 2)
+            Random.seed!(seed); Q = Float64x2.(orth(n)); Q = Float64x2.(BigFloat.(qr_Q(Q, qr_ozaki!(Q))))
+            H = Q * Diagonal(Float64x2.(s0)) * Q'; H = (H + H') / 2
+            ux = Float64(eps(Float64x2))
+            for mm in (:ozaki, :naive)
+                λ, X, info = try HP._MATMUL[] = mm; eigen_refine(H) finally HP._MATMUL[] = :auto end
+                @test info.iters <= 8 && fro(X' * X - I) <= 1e3 * ux && fro(H * X - X * Diagonal(λ)) <= 1e3 * ux * fro(H)
+            end
+        end
     end
 end
 
@@ -436,6 +969,36 @@ end
     end
 end
 
+@testset "page cache of matrices on disk (evict!, evict = :cache)" begin
+    # residency in the page cache (mincore), not time. Linux is unchanged by the macOS fix and its tempdir() may be
+    # a tmpfs (nothing is ever dropped there), so the residency is checked on macOS only; the values everywhere.
+    setprecision(BigFloat, 320) do
+        M = 600; nb = 64
+        A = SymPacked(M; precision=320)
+        for j in 1:M, i in j:M; A[i, j] = i == j ? BigFloat(2) + sin(BigFloat(i)) / 3 : BigFloat(sin(i + 3j)) / M; end
+        L1 = copy(A); @test chol_lower_ozaki!(L1; nb=nb)
+        res(P) = HP._resident_fraction(P.buf)
+        D = spill!(copy(A), tempdir())                        # written through the mapping: cached and dirty
+        @test res(D) > 0.9
+        evict!(D)
+        Sys.isapple() && @test res(D) < 0.05                  # written back and dropped
+        @test all(A[i, j] == D[i, j] for j in 1:M for i in j:M)                    # read back from the file
+        evict!(D)
+        @test chol_lower_ozaki_ooc!(D; budget=8 * M * nb * 8D.stride, nb=nb, evict=:cache)
+        Sys.isapple() && @test res(D) < 0.05                  # every panel dropped after use
+        @test all(L1[i, j] == D[i, j] for j in 1:M for i in j:M)
+        evict!(D); HP._read_cols!(Vector{UInt8}(undef, 1 << 20), D, 1, M, 1)
+        @test res(D) > 0.9                                    # pread fills the page cache
+        HP._drop_cols!(D, 1, M ÷ 2, :cache)                   # columns 1:300 hold 3/4 of the lower triangle
+        Sys.isapple() && @test 0.15 < res(D) < 0.35
+        D[M, 1] = BigFloat(5); D[M ÷ 2, M ÷ 2] = BigFloat(6)  # dirty pages are written before they are dropped
+        HP._sync_cols!(D, 1, M ÷ 2); HP._drop_cols!(D, 1, M ÷ 2, :cache)
+        Sys.isapple() && @test res(D) < 0.35
+        @test D[M, 1] == 5 && D[M ÷ 2, M ÷ 2] == 6
+        evict!(D); @test D[M, 1] == 5 && D[M ÷ 2, M ÷ 2] == 6
+    end
+end
+
 @testset "left-looking residue Cholesky (dgemm and IFMA)" begin
     setprecision(BigFloat, 320) do
         M = 300; X = BigFloat.(randn(M, M)) ./ M; S = X'X + I
@@ -507,6 +1070,23 @@ end
         end
     end
 end
+
+include("cholesky_left_sme.jl")
+include("lu_left.jl")
+include("qr_left.jl")
+include("linalg_lu.jl")
+include("linalg_qr.jl")
+include("linalg_chol.jl")
+include("linalg_eigen.jl")
+include("linalg_qrcp.jl")
+include("linalg_eigen_general.jl")
+include("bigfloat_entry.jl")
+include("eigen_cluster.jl")
+include("linalg_eigen_gen.jl")
+include("gemm_review.jl")
+include("factor_review.jl")
+include("threads_paths.jl")
+include("gemm_memory.jl")
 
 @testset "inverse" begin
     for (U, n, tol) in ((BigFloat, 80, 1e-85), (Float64x4, 80, 1e-55))

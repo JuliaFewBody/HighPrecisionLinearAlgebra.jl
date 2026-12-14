@@ -11,16 +11,20 @@
 # smaller). The residues of L take about M²/2 × (number of primes) × 8 bytes.
 
 """
-    chol_lower_crt_left!(A; nb=256, leaf=16, ozmin=16, wc=128, ifma=has_ifma(), done=0, times=nothing) -> Bool
+    chol_lower_crt_left!(A; nb=256, leaf=16, ozmin=16, wc=128, ifma=has_ifma(), sme=has_sme(), done=0, times=nothing) -> Bool
 
 Left-looking blocked Cholesky with Ozaki scheme II for BigFloat (also `SymPacked`) and MultiFloat; overwrites the
 lower triangle with L (same contract as `chol_lower!`) and returns false if A is not positive definite. The residues
 of the finished columns of L are kept and every element of L is reconstructed from them once.
 
-With `ifma = true` (the default on CPUs with AVX-512 IFMA) the residue products use 52-bit integer multiply-add with
-primes below 2^52; otherwise they are Float64 dgemms with primes below about 2^23. On both paths each panel is
-factored left-looking in sub-panels of 8 columns, and both give the same result. `leaf`, `ozmin` and `wc` are
-accepted for compatibility and unused.
+The residue products: with `ifma = true` (the default on CPUs with AVX-512 IFMA) 52-bit integer multiply-add with
+primes below 2^52; else with `sme = true` (the default on Apple M4 and later, see `has_sme`; `HPLA_SME=0` turns it off)
+Arm SME int16 → int64 outer products with primes below 2^16, the residues of L kept as Int16; otherwise Float64 dgemms
+with primes below about 2^23. On all paths each panel is factored left-looking in sub-panels of 8 columns, and all give
+the same result. `leaf`, `ozmin` and `wc` are accepted for compatibility and unused.
+
+If a diagonal element is not positive (zero, negative, NaN or ±Inf) before any work, false is returned and A is left
+unchanged; a failure found later leaves A partly overwritten, as `chol_lower!`.
 
 Restart (`done = m`): if the leading m×m block holds the factor of A's leading m×m block and rows m+1:M are untouched
 (`copy_leading!`), rows m+1:M of the first m columns are computed as A₂₁L₁₁⁻ᵀ (`trsm_lower_ozaki!`) and the remaining
@@ -28,21 +32,27 @@ columns are factored left-looking; the work is about ∝ M³ − m³. The result
 rounding (it is not bit-identical).
 
 `times = Dict{Symbol,Float64}()` receives the seconds spent in each phase: `:products` (residue products over the
-previous panels), `:products_panel` (inside a panel), `:reconstruction`, `:panel` (extended-precision factorization
-of the sub-panels) and `:residues`.
+previous panels), `:products_panel` (inside a panel; on the SME path most of them run during the other phases and this
+is the time the CPU threads wait for them), `:reconstruction`, `:panel` (extended-precision factorization of the
+sub-panels) and `:residues`.
 
 Extra memory: about M²/2 × (number of primes) × 8 bytes for the residues of L (14 primes on the IFMA path and 34 on
-the dgemm path for 320 bits).
+the dgemm path for 320 bits), × 2 bytes on the SME path (44 primes).
 """
 function chol_lower_crt_left!(A::AbstractMatrix{T}; nb::Int=256, leaf::Int=16, ozmin::Int=16, wc::Int=128,
-                              ifma::Bool=has_ifma(), done::Int=0, times=nothing) where {T<:Union{BigFloat,MultiFloat}}
-    M = size(A, 1); bits = _nbits(A)
+                              ifma::Bool=has_ifma(), sme::Bool=has_sme(), done::Int=0,
+                              times=nothing) where {T<:Union{BigFloat,MultiFloat}}
+    _bf_outer(A) && return _bf_entry(() -> chol_lower_crt_left!(A; nb, leaf, ozmin, wc, ifma, sme, done, times), A)
+    M = LinearAlgebra.checksquare(A); bits = _nbits(A)
     0 <= done <= M || throw(ArgumentError("done must be in 0:M"))
     done == M && return true
+    (c = _lower_code(A, done + 1)) == 0 || return _chol_bad(A, c, done)       # NaN, ±Inf, large exponents: see chol_lower_ozaki!
     nb = max(1, min(nb, M))
     eL = Vector{Int}(undef, M)                    # row scales from the diagonal (rows ≤ done: unused)
     _diag_scales!(eL, A) || return false
     ifma && (bk = _LeftIfma(bits, 16cld(nb, 16), M))    # checks for IFMA before any work
+    sme &= !ifma                                         # IFMA first, then SME, then dgemm
+    sme && !has_sme() && throw(ArgumentError("SME residue products are not available (see has_sme)"))
     done > 0 && _left_rows!(A, done)
     if ifma
         try
@@ -51,6 +61,7 @@ function chol_lower_crt_left!(A::AbstractMatrix{T}; nb::Int=256, leaf::Int=16, o
             _free!(bk)
         end
     end
+    sme && return _with_blas_threads(() -> _chol_left_sme!(A, eL, bits, nb; sw=_IFMA_SW[], done, times), 1)
     nt = Threads.nthreads(); sw = _IFMA_SW[]
     bk = _LeftDgemm(bits, nb, M; kres=max(nb, done))
     panels = [(k1, min(k1 + nb - 1, M)) for k1 in done+1:nb:M]
@@ -93,14 +104,8 @@ function chol_lower_crt_left!(A::AbstractMatrix{T}; nb::Int=256, leaf::Int=16, o
     end
 end
 
-"f(), adding its time in seconds to times[key] unless times is nothing."
-@inline _timed(f, times::Nothing, key::Symbol) = f()
-
-function _timed(f, times, key::Symbol)
-    t0 = time_ns(); v = f()
-    times[key] = get(times, key, 0.0) + (time_ns() - t0) / 1e9
-    v
-end
+# SME path: methods in cholesky_left_sme.jl (`_chol_left_sme!(A, eL, bits, nb; sw, done, times)`).
+function _chol_left_sme! end
 
 "Rows m+1:M of columns 1:m of L from the factored leading block L₁₁ (rows m+1:M hold A₂₁): L₂₁ = A₂₁L₁₁⁻ᵀ."
 function _left_rows!(A::AbstractMatrix{T}, m::Int) where {T}
@@ -196,12 +201,6 @@ const _IF_PAD = 32
 const _IF_GOFF = 16              # row i of the panel j1 is row i − j1 + 1 + _IF_GOFF of G (tiles may start above j1)
 
 const _IFMA_SW = Ref(8)          # sub-panel width (columns factored in extended precision at a time)
-
-const _IFMA_KMAX = Ref(4096)     # terms accumulated in lo/hi before a reduction (K·2^52 ≤ 2^64); smaller for testing
-
-const _IFMA_KC = Ref(512)       # inner (K) block of the products (A tile in L1, B in L2); 0: no blocking
-
-const _IFMA_TASKS = Ref(4)       # product tasks per thread (row chunks × primes)
 
 struct _LeftIfma
     cp::_IfmaParams
@@ -302,9 +301,6 @@ function _ifma_norm_tiles!(bk::_LeftIfma, m, ch, cs, nct, j1)
         end
     end
 end
-
-"Number of terms accumulated since the last reduction after `_ifma_prod!(…, load = false)` with K terms."
-_ifma_kc(K, km) = min(_IFMA_KC[] > 0 ? _IFMA_KC[] : K, km - 1)
 
 "Bound on the terms in lo/hi after a product over K terms without `load` (as `_ifma_prod_chunk!` counts them)."
 function _ifma_nterms(K, km)

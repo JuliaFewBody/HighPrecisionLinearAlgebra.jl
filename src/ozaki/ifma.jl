@@ -6,13 +6,24 @@
 # Reductions use Montgomery's REDC in UInt128. For the reconstruction, t_m = Z·(P/p_m)⁻¹ mod p_m is split into 26-bit
 # halves whose 16-bit digit sums are exact in Float64, followed by the same carry as crt.jl.
 #
-# Used only on CPUs that report avx512ifma (`has_ifma()`); the instructions are not compiled unless called.
+# Used only on CPUs that report avx512ifma (`has_ifma()`); the instructions are not compiled unless called. On other
+# architectures the two instructions are emulated in plain Julia (`_mlo`, `_mhi` below), so that the IFMA code paths
+# can be tested for exactness there (`HPLA_IFMA_EMULATE=1`, see `_ifma_ok`); that is slow and only for testing.
 
 const _NT8 = NTuple{8,VecElement{UInt64}}
 
-@inline _mlo(c::_NT8, a::_NT8, b::_NT8) = ccall("llvm.x86.avx512.vpmadd52l.uq.512", llvmcall, _NT8, (_NT8, _NT8, _NT8), c, a, b)
+const _M52 = (UInt64(1) << 52) - 1
 
-@inline _mhi(c::_NT8, a::_NT8, b::_NT8) = ccall("llvm.x86.avx512.vpmadd52h.uq.512", llvmcall, _NT8, (_NT8, _NT8, _NT8), c, a, b)
+@static if Sys.ARCH === :x86_64
+    @inline _mlo(c::_NT8, a::_NT8, b::_NT8) = ccall("llvm.x86.avx512.vpmadd52l.uq.512", llvmcall, _NT8, (_NT8, _NT8, _NT8), c, a, b)
+    @inline _mhi(c::_NT8, a::_NT8, b::_NT8) = ccall("llvm.x86.avx512.vpmadd52h.uq.512", llvmcall, _NT8, (_NT8, _NT8, _NT8), c, a, b)
+else
+    # c + low (high) 52 bits of the 104-bit product of the low 52 bits of a and b, lane by lane (vpmadd52luq / vpmadd52huq)
+    @inline _mlo(c::_NT8, a::_NT8, b::_NT8) =
+        ntuple(i -> VecElement(c[i].value + ((UInt128(a[i].value & _M52) * (b[i].value & _M52)) % UInt64) & _M52), Val(8))
+    @inline _mhi(c::_NT8, a::_NT8, b::_NT8) =
+        ntuple(i -> VecElement(c[i].value + ((UInt128(a[i].value & _M52) * (b[i].value & _M52)) >> 52) % UInt64), Val(8))
+end
 
 @inline _vld(p::Ptr{UInt64}) = unsafe_load(Ptr{_NT8}(p))            # unaligned load
 
@@ -21,8 +32,6 @@ const _NT8 = NTuple{8,VecElement{UInt64}}
 @inline _vb(x::UInt64) = ntuple(_ -> VecElement(x), Val(8))
 
 const _V0 = ntuple(_ -> VecElement(UInt64(0)), Val(8))
-
-const _M52 = (UInt64(1) << 52) - 1
 
 @inline _vadd(a::_NT8, b::_NT8) = Base.llvmcall("%3 = add <8 x i64> %0, %1\nret <8 x i64> %3", _NT8, Tuple{_NT8,_NT8}, a, b)
 
@@ -52,22 +61,36 @@ end
 const _HAS_IFMA = Ref{Union{Nothing,Bool}}(nothing)
 
 """
+Whether the IFMA code paths may run: on a CPU with IFMA (`has_ifma()`), or emulated on a CPU that is not x86
+(`HPLA_IFMA_EMULATE=1`; for tests of exactness only, far slower than the dgemm path).
+"""
+_ifma_ok() = has_ifma() || (Sys.ARCH !== :x86_64 && get(ENV, "HPLA_IFMA_EMULATE", "0") == "1")
+
+"""
     has_ifma() -> Bool
 
-Whether the CPU has AVX-512 IFMA (`avx512ifma` in /proc/cpuinfo on Linux). The environment variable `HPLA_IFMA=0`
-makes it return false.
+Whether the CPU has AVX-512 IFMA: Julia's own CPU feature test on x86-64 (any operating system), else `avx512ifma` in
+/proc/cpuinfo (Linux). The environment variable `HPLA_IFMA=0` makes it return false.
 """
 function has_ifma()
     get(ENV, "HPLA_IFMA", "1") == "0" && return false
     if _HAS_IFMA[] === nothing
-        _HAS_IFMA[] = try
-            occursin(r"\bavx512ifma\b", read("/proc/cpuinfo", String))
-        catch
-            false
-        end
+        _HAS_IFMA[] = Sys.ARCH === :x86_64 && (_cpuid_test(:JL_X86_avx512ifma) || _proc_cpuinfo_has("avx512ifma"))
     end
     _HAS_IFMA[]::Bool
 end
+
+"x86 feature `name` (a `JL_X86_*` constant of Base.BinaryPlatforms.CPUID, an internal module) on this CPU; false if unknown."
+function _cpuid_test(name::Symbol)
+    Sys.ARCH === :x86_64 || return false
+    try
+        C = Base.BinaryPlatforms.CPUID
+        isdefined(C, name) && C.test_cpu_feature(getfield(C, name))
+    catch
+        false
+    end
+end
+_proc_cpuinfo_has(flag) = try occursin(Regex("\\b" * flag * "\\b"), read("/proc/cpuinfo", String)) catch; false end
 
 # --- modular arithmetic (UInt64 / UInt128) ---
 "Miller–Rabin test (deterministic bases for n < 2^64)."
@@ -137,10 +160,10 @@ struct _IfmaParams
     w2::Matrix{UInt64}         # w2[m, s+1] = 2^s·2^52 mod p (s = 0..B+52; MultiFloat inputs)
 end
 
-function _IfmaParams(bits::Int, K::Int)
+function _IfmaParams(bits::Int, K::Int; lo::Int=bits)      # lo: as in `_CrtParams` (one factor with fewer bits)
     lk = ceil(Int, log2(max(K, 2)))
     B = bits + lk + 8
-    need = 2B + lk + 3
+    need = B + min(lo, bits) + lk + 8 + lk + 3
     ps = UInt64[]; lg = 0.0; c = (UInt64(1) << 52) - 1
     while lg < need
         _isprime64(c) && (push!(ps, c); lg += log2(Float64(c)))
@@ -170,12 +193,14 @@ function _IfmaParams(bits::Int, K::Int)
                 [UInt64(mod(BigInt(2)^(s + 52), p)) for p in pv, s in 0:B+52])
 end
 
-const _IFP_CACHE = Dict{Tuple{Int,Int},_IfmaParams}()
+const _IFP_CACHE = Dict{Tuple{Int,Int,Int},_IfmaParams}()
 
 const _IFP_LOCK = ReentrantLock()
 
-"`_IfmaParams` cached by (bits, K rounded up to a power of 2)."
-_ifma_params(bits::Int, K::Int) = (K2 = nextpow(2, max(K, 2)); lock(() -> get!(() -> _IfmaParams(bits, K2), _IFP_CACHE, (bits, K2)), _IFP_LOCK))
+"`_IfmaParams` cached by (bits, K rounded up to a power of 2, lo)."
+_ifma_params(bits::Int, K::Int; lo::Int=bits) =
+    (K2 = nextpow(2, max(K, 2)); lo = min(lo, bits);
+     lock(() -> get!(() -> _IfmaParams(bits, K2; lo), _IFP_CACHE, (bits, K2, lo)), _IFP_LOCK))
 
 # --- product kernel: 16 rows × 6 columns, K terms accumulated into lo/hi ---
 # A[i, k] = pA[i + 16(k−1)] (16-row tiles), B[k, j] = pB[j + 6(k−1)] (packed 6 columns), G column major with leading dimension ldg.
@@ -363,3 +388,14 @@ function _ifma_sub_block!(A, r0, c, nr, e, fj, cp::_IfmaParams, tmp::_IfmaTmp, G
     _crt_store!(A, r0, c, nr, e, fj, cp, tmp, _crt_digits!(acc, s, nr, nq)...)
     nothing
 end
+
+# Settings of the IFMA residue products (shared by `gemm_ozaki!` and the left-looking Cholesky)
+
+const _IFMA_KMAX = Ref(4096)     # terms accumulated in lo/hi before a reduction (K·2^52 ≤ 2^64); smaller for testing
+
+const _IFMA_KC = Ref(512)        # inner (K) block of the products (A tile in L1, B in L2); 0: no blocking
+
+const _IFMA_TASKS = Ref(4)       # product tasks per thread (row chunks × primes)
+
+"Number of terms accumulated since the last reduction after `_ifma_prod!(…, load = false)` with K terms."
+_ifma_kc(K, km) = min(_IFMA_KC[] > 0 ? _IFMA_KC[] : K, km - 1)

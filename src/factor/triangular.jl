@@ -1,9 +1,34 @@
 # Triangular solves: L X = B (`ltri_solve!`), L Lᵀ x = b (`llt_solve!`), Lᵀ x = b (`lt_solve!`), and the recursive
 # L⁻¹ Y with residue products (`trsm_lower_ozaki!`). A factor on disk is read ahead in column order.
 
+"Base leaf of the recursive triangular solves (see `_trsm_leaf`)."
+const _TRSM_LEAF = Ref(32)
+
+"""
+Leaf of the recursive triangular solves for elements T and m columns of B (`leaf = 0`). Measured on the M6 (8 threads,
+n = 500–1000, `benchmark/factor/trsm_leaf_widths.jl`, results/m6_2026-12-12_trsm_*leaf*.tsv): one vector stays at 32 (its
+leaves run on one thread); a few columns gain from long leaves (up to 26% at m = 4); BigFloat from m ≈ 400 from short
+ones (leaves of 13–24 rows: the products above them are already Ozaki products; 17% at n = m = 1000); else 32. `leaf`
+is a bound: the leaves have between leaf/2 and leaf rows, depending on n.
+"""
+function _trsm_leaf(::Type{T}, m::Int) where {T}
+    m <= 1 && return _TRSM_LEAF[]
+    if T === BigFloat
+        m <= 32 ? 64 : m >= 384 ? 24 : _TRSM_LEAF[]          # 24: leaves of 13–24 rows (16 gave 9–10 at n = 600)
+    elseif T <: Union{MultiFloat{Float64,3},MultiFloat{Float64,4}}
+        m <= 32 ? 128 : m <= 128 ? 64 : _TRSM_LEAF[]
+    elseif T <: MultiFloat{Float64,2}
+        m <= 32 ? 64 : _TRSM_LEAF[]
+    else
+        _TRSM_LEAF[]
+    end
+end
+
 "Solve L X = B column by column, overwriting B."
 function ltri_solve!(B::AbstractMatrix{T}, L::AbstractMatrix{T}) where {T}
+    _bf_outer(B) && return _bf_entry(() -> ltri_solve!(B, L), B)
     M, N = size(B)
+    size(L) == (M, M) || throw(DimensionMismatch("L is $(size(L)), B has $M rows"))
     if Threads.nthreads() == 1 || M * N < _MIN_WORK
         for j in 1:N; _ltri_col!(B, L, j, M); end
     else
@@ -35,11 +60,14 @@ end
 
 Solve L Lᵀ x = b in place (L is the lower Cholesky factor; the upper triangle is not read).
 Rows are processed in blocks of nb; the forward sweep updates the remaining rows in parallel and the
-backward sweep computes the block's dot products in parallel. The elements of b must be distinct objects.
+backward sweep computes the block's dot products in parallel. BigFloat b gets new element objects first (`set_bigfloat_entry!`).
 A factor on disk is read ahead in column order (stream.jl).
 """
 function llt_solve!(b::AbstractVector{T}, L::AbstractMatrix{T}; nb::Int=32) where {T}
+    _bf_outer(b) && return _bf_entry(() -> llt_solve!(b, L; nb), b)
     M = length(b)
+    size(L) == (M, M) || throw(DimensionMismatch("L is $(size(L)), b has length $M"))
+    nb >= 1 || throw(ArgumentError("nb = $nb must be positive"))
     par = Threads.nthreads() > 1 && M >= 2nb
     blocks = [(k1, min(k1 + nb - 1, M)) for k1 in 1:nb:M]
     isempty(blocks) && return b
@@ -64,7 +92,10 @@ end
 Solve Lᵀ x = b in place (the second half of `llt_solve!`).
 """
 function lt_solve!(b::AbstractVector{T}, L::AbstractMatrix{T}; nb::Int=32) where {T}
+    _bf_outer(b) && return _bf_entry(() -> lt_solve!(b, L; nb), b)
     M = length(b)
+    size(L) == (M, M) || throw(DimensionMismatch("L is $(size(L)), b has length $M"))
+    nb >= 1 || throw(ArgumentError("nb = $nb must be positive"))
     M == 0 && return b
     _lt_backward!(b, L, [(k1, min(k1 + nb - 1, M)) for k1 in 1:nb:M], Threads.nthreads() > 1 && M >= 2nb)
 end
@@ -123,17 +154,21 @@ end
 end
 
 """
-    trsm_lower_ozaki!(Y, L; leaf=32) -> Y
+    trsm_lower_ozaki!(Y, L; leaf=0) -> Y
 
 Y ← L⁻¹Y (L lower triangular, its upper triangle is not read). Recursive: with L = [L₁₁ 0; L₂₁ L₂₂] and Y = [Y₁; Y₂],
 Y₁ ← L₁₁⁻¹Y₁, Y₂ −= L₂₁Y₁ (a residue product, `gemm_ozaki!`), Y₂ ← L₂₂⁻¹Y₂. Blocks of at most `leaf` rows are solved
-in extended precision, the columns of Y in parallel. Element types other than BigFloat and MultiFloat use `ltri_solve!`.
+in extended precision, the columns of Y in parallel (`leaf` ≤ 0: chosen by the element type and the number of columns
+of Y, `_trsm_leaf`, as for `trsm_lower_unit!`; measured 2026-12-12 11:02, results/m6_2026-12-12_trsm_leaf_rule.tsv).
+Element types other than BigFloat and MultiFloat use `ltri_solve!`.
 """
-function trsm_lower_ozaki!(Y::AbstractMatrix{T}, L::AbstractMatrix{T}; leaf::Int=32) where {T}
+function trsm_lower_ozaki!(Y::AbstractMatrix{T}, L::AbstractMatrix{T}; leaf::Int=0) where {T}
+    _bf_outer(Y) && return _bf_entry(() -> trsm_lower_ozaki!(Y, L; leaf), Y)
     M = size(Y, 1)
-    size(L, 1) == M || throw(DimensionMismatch("L has $(size(L, 1)) rows, Y has $M"))
+    size(L) == (M, M) || throw(DimensionMismatch("L is $(size(L)), Y has $M rows"))
     T === BigFloat || T <: MultiFloat || return ltri_solve!(Y, L)
-    M == 0 || _trsm_rec!(Y, L, 1, M, max(leaf, 1))
+    leaf <= 0 && (leaf = _trsm_leaf(T, size(Y, 2)))
+    M == 0 || _trsm_rec!(Y, L, 1, M, leaf)
     Y
 end
 

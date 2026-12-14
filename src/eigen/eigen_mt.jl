@@ -1,5 +1,8 @@
 # Threaded direct symmetric eigensolver, bit-identical to GenericLinearAlgebra's `eigen(Symmetric)`.
 #
+# Parts of this file are adapted from GenericLinearAlgebra.jl, Copyright (c) 2014-2018 Andreas Noack,
+# MIT License (see LICENSE).
+#
 # GenericLinearAlgebra spends most of the time accumulating eigenvectors: forming Q from the Householder
 # reflectors and applying the QL Givens rotations to the vectors. The rotation angles depend only on the
 # tridiagonal (d, e), so the QL sweep is run once to record the rotations, and the recording is then applied to
@@ -22,7 +25,7 @@ function lmulQ_mt!(Q::EigenQ, B::StridedMatrix)
         if Q.uplo == 'L'
             h = view(Q.factors, (k + 1):m, k); rows = (k + 1):m; ih = 1
         else
-            h = view(Q.factors, 1:(m - k), m - k + 1); rows = 1:(n - k); ih = length(h)
+            h = view(Q.factors, 1:(m - k), m - k + 1); rows = 1:(m - k); ih = length(h)   # (GLA: 1:(n − k), review 12-12 #12)
         end
         τ = Q.τ[k]
         tmp = h[ih]; h[ih] = 1
@@ -207,9 +210,13 @@ end
 """
     eigen_mt(A::Symmetric) -> LinearAlgebra.Eigen
 
-Same result as GenericLinearAlgebra's `eigen(A)` (bit-identical), threaded.
+Same result as GenericLinearAlgebra's `eigen(A)` (bit-identical), threaded. BigFloat: computed at the current
+`precision(BigFloat)`, as GenericLinearAlgebra, not at the elements' precision (the refinements such as
+`eigen_refine` keep the elements' precision).
 """
 function eigen_mt(A::Symmetric{T}; tol=eps(T), sortby=LinearAlgebra.eigsortby) where {T<:Real}
+    # the QL iteration has no iteration limit: with NaN it never ended (review 2026-12-12 #6); LAPACK's message
+    _all_of(isfinite, A) || throw(ArgumentError("matrix contains Infs or NaNs"))     # not `_isfin`: large exponents are fine here
     F = symtri_mt!(Symmetric(copy(parent(A)), Symbol(A.uplo) === :U ? :U : :L))
     V = lmulQ_mt!(F.Q, Matrix{T}(I, size(F.diagonals, 1), size(F.diagonals, 1)))
     d, V = eigQL_mt!(F.diagonals, V; tol=tol)
@@ -243,8 +250,10 @@ end
 
 Eigenvalues and the projections P = Eᵀ Y (E = `eigen_mt(A).vectors`, same order and signs) without forming E:
 Q is applied as Qᵀ Y and the QL rotations act on a k×M matrix (k = columns of Y). O(kM²) instead of O(M³).
+BigFloat: computed at the current `precision(BigFloat)`, as `eigen_mt`.
 """
 function eigen_proj(A::Symmetric{T}, Y::AbstractMatrix; tol=eps(T)) where {T<:Real}
+    _all_of(isfinite, A) && _all_of(isfinite, Y) || throw(ArgumentError("matrix contains Infs or NaNs"))      # as eigen_mt
     size(Y, 1) == size(A, 1) || throw(DimensionMismatch("Y must have as many rows as A"))
     F = symtri_mt!(Symmetric(copy(parent(A)), Symbol(A.uplo) === :U ? :U : :L))
     W = Matrix(permutedims(_lmulQt!(F.Q, Matrix{T}(Y))))
