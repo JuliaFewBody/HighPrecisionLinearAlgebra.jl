@@ -6,7 +6,11 @@ type: software
 authors:
   - family-names: Mitsui
     given-names: Satoshi
-version: 0.1.4
+    affiliation: "University of Toyama"
+  - family-names: Ohno
+    given-names: Shuhei
+    affiliation: "Yokohama City University / RIKEN"
+version: 0.1.5
 license: MIT
 repository-code: "https://github.com/JuliaFewBody/HighPrecisionLinearAlgebra.jl"
 keywords:

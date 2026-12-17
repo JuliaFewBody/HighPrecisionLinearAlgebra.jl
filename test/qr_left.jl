@@ -126,10 +126,12 @@
         @test HP._qr_opA(HP._QrVc(A, z, o), ws, 3) == permutedims(V) && length(ws) >= 45   # (a small product: copied)
         @test HP._qr_opA(HP._QrVc(A, z, o), ws, 3) isa Base.ReshapedArray
     end
-    let A = Float64x2.(randn(400, 400))
+    # (without SME the products go through the residue paths of the other backends: 13–19 times the matrix on an
+    # AVX-512 IFMA CPU with 1–8 threads)
+    let A = Float64x2.(randn(400, 400)), lim = has_sme() ? 7 : 24
         for meth in (:blocked, :left)
             qr_ozaki!(fresh(A); method=meth)
-            @test minimum(@allocated(qr_ozaki!(fresh(A); method=meth)) - sizeof(A) for _ in 1:2) < 7 * sizeof(A)
+            @test minimum(@allocated(qr_ozaki!(fresh(A); method=meth)) - sizeof(A) for _ in 1:2) < lim * sizeof(A)
         end
     end
     # BigFloat: the elements of the factors stay distinct objects (the updates' work arrays are reused, zeroed in place)

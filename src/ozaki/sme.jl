@@ -28,8 +28,9 @@ const _SME_LOCK = ReentrantLock()
 
 const _SME_ABI = 4
 
-"sysctl integer value by name (0 if absent)."
+"sysctl integer value by name (0 if absent, and on systems other than macOS)."
 function _sysctl_int(name::AbstractString)
+    Sys.isapple() || return 0
     r = Ref{Int64}(0); sz = Ref{Csize_t}(8)
     ccall(:sysctlbyname, Cint, (Cstring, Ptr{Int64}, Ptr{Csize_t}, Ptr{Cvoid}, Csize_t), name, r, sz, C_NULL, 0) == 0 || return 0
     sz[] == 4 ? Int(r[] % Int32) : Int(r[])
@@ -288,10 +289,10 @@ function _sme_run!(jobs::Vector{_SmeJob}; use_e::Bool=_sme_use_e())
     end
 end
 
-_qos_get() = (r = Ref{UInt32}(0); ccall(:pthread_get_qos_class_np, Cint, (Ptr{Cvoid}, Ptr{UInt32}, Ptr{Cint}),
+_qos_get() = !Sys.isapple() ? UInt32(0) : (r = Ref{UInt32}(0); ccall(:pthread_get_qos_class_np, Cint, (Ptr{Cvoid}, Ptr{UInt32}, Ptr{Cint}),
                                           ccall(:pthread_self, Ptr{Cvoid}, ()), r, C_NULL); r[])
 
-_qos_set(c::UInt32) = ccall(:pthread_set_qos_class_self_np, Cint, (UInt32, Cint), c, 0)
+_qos_set(c::UInt32) = Sys.isapple() ? ccall(:pthread_set_qos_class_self_np, Cint, (UInt32, Cint), c, 0) : Cint(0)
 
 const _QOS_UTILITY = UInt32(0x11)
 

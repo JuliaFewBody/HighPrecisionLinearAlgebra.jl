@@ -186,8 +186,9 @@ end
         Threads.@threads :static for t in 1:Threads.nthreads(); X[t] = 1; end
         nothing
     end
+    GC.gc(); GC.gc(); before = Base.gc_live_bytes()
     grab(); release_task_refs(); GC.gc(); GC.gc()
-    @test Base.gc_live_bytes() < 150_000_000
+    @test Base.gc_live_bytes() - before < 100_000_000
 end
 
 @testset "lowest eigenpair by shifted inverse iteration" begin

@@ -197,12 +197,15 @@ const _LA_CHOL_LEFT1 = Ref(128)
 const _LA_CHOL_LEFT4 = Ref(300)
 _chol_left_from(nt::Int=Threads.nthreads()) = nt == 1 ? _LA_CHOL_LEFT1[] : nt <= 4 ? _LA_CHOL_LEFT4[] : _LA_CHOL_LEFT[]
 const _HPSymH{T} = Union{Symmetric{T,<:StridedMatrix{T}},Hermitian{T,<:StridedMatrix{T}}}
+# LinearAlgebra's own `cholesky!(::Symmetric/Hermitian, ::NoPivot)` (its argument type is `SelfAdjoint` in Julia 1.12,
+# `RealSymHermitian` from 1.13)
+const _LA_SYMH = isdefined(LinearAlgebra, :RealSymHermitian) ? LinearAlgebra.RealSymHermitian : LinearAlgebra.SelfAdjoint
 
 function LinearAlgebra.cholesky!(A::_HPSymH{T}, ::LinearAlgebra.NoPivot=LinearAlgebra.NoPivot();
                                  check::Bool=true) where {T<:_HPReal}
     P = parent(A); n = LinearAlgebra.checksquare(P)
     if _MATMUL[] === :generic || n < _LA_LU_MIN
-        return invoke(LinearAlgebra.cholesky!, Tuple{LinearAlgebra.RealSymHermitian,LinearAlgebra.NoPivot}, A,
+        return invoke(LinearAlgebra.cholesky!, Tuple{_LA_SYMH,LinearAlgebra.NoPivot}, A,
                       LinearAlgebra.NoPivot(); check)
     end
     up = A.uplo == 'U'
