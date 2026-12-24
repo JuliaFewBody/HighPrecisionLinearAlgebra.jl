@@ -250,3 +250,28 @@ end
     end
     @test HP._SVD_FOLD[]
 end
+
+# Spectra clustered at many scales (2026-12-25): every iteration solved the nested clusters again, more than 1000 problems
+# at n = 60. `eigen_refine` now starts again from the direct method after `_EIG_MAX_NESTED` of them.
+@testset "eigen and svd of spectra clustered at many scales" begin
+    n = 60
+    for (T, bits) in ((BigFloat, 256), (HP.WideFloat{6}, 256), (Float64x4, 212))
+        setprecision(BigFloat, bits) do
+            u = Float64(eps(T)); tol = 50 * n * u
+            H = [one(BigFloat) / (i + j - 1) for i in 1:n, j in 1:n] + 5I
+            A = T.(H)
+            λ, X, info = eigen_refine(A)
+            @test info.iters <= 6 && issorted(λ)
+            @test opnorm(A * X - X * Diagonal(λ), 1) <= tol * opnorm(A, 1) && opnorm(X' * X - I, 1) <= tol
+            F = svd(A)
+            @test opnorm(F.U * Diagonal(F.S) * F.Vt - A, 1) <= tol * opnorm(A, 1) && opnorm(F.U' * F.U - I, 1) <= tol
+            # A x = λ B x with the same values
+            L = LowerTriangular([i == j ? one(BigFloat) + i : BigFloat(1) / (i + 2j) for i in 1:n, j in 1:n])
+            sym(M) = Matrix(Symmetric(M, :L))
+            B = T.(sym(L * L')); C = T.(sym(L * H * L'))
+            μ, Y, info = eigen_refine(C, B)
+            @test info.iters <= 8 && issorted(μ)
+            @test opnorm(C * Y - B * Y * Diagonal(μ), 1) <= tol * opnorm(C, 1) * opnorm(Y, 1) && opnorm(Y' * B * Y - I, 1) <= 100 * tol
+        end
+    end
+end

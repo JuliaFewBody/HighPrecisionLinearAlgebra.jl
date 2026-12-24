@@ -199,19 +199,33 @@ end
 # only: the order of a cluster problem is that of its caller's rotation.
 const _EIG_SORTFULL = Ref(true)
 
+# Every iteration solves its clusters again, and these solve theirs: a spectrum clustered at many scales (Hilbert matrix
+# + 5I) took more than 1000 nested problems at n = 60. After this many, `eigen_refine` starts again from `_eigen_start`.
+const _EIG_MAX_NESTED = 48
+
+"Eigenvectors of A x = λ B x in full precision by the direct method: a start for `eigen_refine` that has no clusters left."
+function _eigen_start(A, B)
+    B === nothing && return eigen_mt(Symmetric(copy(A))).vectors
+    L = cholesky(Symmetric(copy(B))).L
+    C = L \ Matrix((L \ A)')                             # L⁻¹ A L⁻ᵀ
+    L' \ eigen_mt(Symmetric(_sym(C, _half))).vectors
+end
+
 """
     eigen_refine(A[, B]; X0=nothing, maxit=30, verbose=false) -> (λ, X, info)
 
 Eigendecomposition A X = B X Λ (Xᵀ B X = I) of symmetric A (and symmetric positive definite B) in the precision of the
 element type (BigFloat, Float64x4, …). The start is Float64 LAPACK (or X0); each matrix-product iteration squares the error.
-Eigenvalues that Float64 cannot separate are refined per cluster as a small problem. λ is ascending.
+Eigenvalues that Float64 cannot separate are refined per cluster as a small problem; when that takes too many of them, the
+start is computed again by the direct method in full precision. λ is ascending.
 info = (iters, clusters = largest number of clusters handled, corr = size of the last correction).
 BigFloat: λ and X have the precision of A's elements, whatever `precision(BigFloat)` is (since 2026-12-12).
 """
 function eigen_refine(A::AbstractMatrix{T}, B::Union{Nothing,AbstractMatrix{T}}=nothing;
-                      X0=nothing, maxit::Int=30, verbose::Bool=false, depth::Int=0) where {T}
+                      X0=nothing, maxit::Int=30, verbose::Bool=false, depth::Int=0,
+                      nested::Union{Nothing,Base.RefValue{Int}}=nothing) where {T}
     T === BigFloat && _prec(A) != precision(BigFloat) &&
-        return _at_prec(() -> eigen_refine(A, B; X0, maxit, verbose, depth), A)
+        return _at_prec(() -> eigen_refine(A, B; X0, maxit, verbose, depth, nested), A)
     n = LinearAlgebra.checksquare(A); prec = _prec_of(A); u = _eps_of(A)
     B === nothing || size(B) == (n, n) || throw(DimensionMismatch("B is $(size(B)), A is $n × $n"))
     X0 === nothing || size(X0) == (n, n) || throw(DimensionMismatch("X0 is $(size(X0)), A is $n × $n"))
@@ -226,6 +240,7 @@ function eigen_refine(A::AbstractMatrix{T}, B::Union{Nothing,AbstractMatrix{T}}=
     end
     λ = [zero(A[1, 1]) for _ in 1:n]; iters = 0; ncl = 0; corr = Inf; prev = Inf
     nA == 0 && return (λ, X, (iters=0, clusters=0, corr=0.0))
+    top = nested === nothing; count = top ? Ref(0) : nested      # the nested problems of the outermost call
     # BigFloat: R, S, E, the next X and the product outputs are work arrays made once and overwritten in place
     # (design/t1_eigen.md 20:28); other element types: new arrays as before.
     w = T === BigFloat ? _eig_work(prec, n, B !== nothing) : nothing
@@ -257,11 +272,20 @@ function eigen_refine(A::AbstractMatrix{T}, B::Union{Nothing,AbstractMatrix{T}}=
             C = SJ - μ0 * BJ
             sc = _frob(C)
             sc <= 16 * u * nA && continue               # degenerate: any basis will do
-            μ, W, _ = eigen_refine(_sym(C * T(1 / sc), _half), _sym(BJ, _half); maxit, depth=depth + 1)
+            count[] += 1
+            μ, W, _ = eigen_refine(_sym(C * T(1 / sc), _half), _sym(BJ, _half); maxit, depth=depth + 1, nested=count)
+            count[] > _EIG_MAX_NESTED && break
             _rotate_cols!(X, J, W)
             for (c, j) in enumerate(J); λ[j] = μ0 + sc * μ[c]; end    # the columns of J are reordered with the sub-solution
         end
         ncl = max(ncl, length(cl))
+        if count[] > _EIG_MAX_NESTED && !isempty(cl)
+            top || return (λ, X, (iters=iters, clusters=ncl, corr=corr))      # not finished: the outermost call starts again
+            verbose && println("  more than $_EIG_MAX_NESTED nested problems: start again from the direct method")
+            count[] = typemin(Int)                                            # only once
+            λ, X, info = eigen_refine(A, B; X0=_eigen_start(A, B), maxit, verbose, depth, nested=count)
+            return (λ, X, (iters=it + info.iters, clusters=max(ncl, info.clusters), corr=info.corr))
+        end
         verbose && @printf("  iteration %d: max|E| = %.2e, ‖R‖ = %.2e, δ = %.2e, clusters %d\n", it, corr, nR, δ, length(cl))
         # The error after this correction is about corr² · ‖A‖/gap (the corrections divide by the gaps between the values
         # treated as separate): stopping at corr² alone left eigenvalues 1e−10 apart at 1e−60 instead of 1e−64 in Float64x4.

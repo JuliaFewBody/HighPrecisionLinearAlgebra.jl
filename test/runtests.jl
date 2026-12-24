@@ -1103,6 +1103,7 @@ include("numbertypes.jl")
 include("cholesky_wide.jl")
 include("wide_products.jl")
 include("wide_packed.jl")
+include("complex.jl")
 
 @testset "inverse" begin
     for (U, n, tol) in ((BigFloat, 80, 1e-85), (Float64x4, 80, 1e-55))

@@ -71,6 +71,13 @@ CPUs without AVX-512 IFMA, which works on the digits of these numbers directly. 
 HighPrecisionLinearAlgebra.@number_type T
 ```
 
+### Complex matrices
+
+`A * B`, `mul!`, `lu(A)`, `A \ B`, `inv(A)` and `det(A)` work on dense matrices of `Complex{T}` with `T` = `Float64x2` … `Float64x4`, `BigFloat`
+or a `WideFloat` type; `gemm_ozaki!`, `lu_ozaki!` and `lu_solve!` take them too. Small MultiFloat blocks are computed eight rows at a time,
+larger ones as one real Ozaki product. The LU of a 160 × 160 `Complex{Float64x4}` matrix takes about 32 ms on one core (AVX-512).
+QR, eigenvalues and singular values of complex matrices still use the generic methods.
+
 ## Performance status
 
 Only the Cholesky factorization is tuned so far (`chol_lower_crt_left!`, and `chol_lower_ozaki!` for its memory use and

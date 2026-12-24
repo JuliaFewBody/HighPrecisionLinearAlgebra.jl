@@ -11,6 +11,7 @@ Ogita–Aishima iterations. Extended-precision inner loops use in-place MPFR ope
 - Cholesky: `chol_lower!`, `chol_lower_persist!`, `chol_lower_ozaki!`, `chol_lower_crt_left!`, `chol_lower_ozaki_ooc!`;
   solves `llt_solve!`, `lt_solve!`, `ltri_solve!`, `trsm_lower_ozaki!`
 - LU, QR and inverse: `lu_ozaki!`, `lu_solve!`, `inv_ozaki`, `trsm_lower_unit!`, `trsm_upper!`, `qr_ozaki!`, `qr_mulQ!`, `qr_Q`
+- Complex matrices (`Complex{Float64x4}`, `Complex{BigFloat}`, `Complex{Wide256}`, …): `A * B`, `mul!`, `gemm_ozaki!`, `lu`, `lu_ozaki!`, `lu_solve!`, `A \\ B`
 - Eigenvalues: `eigen_refine`, `lowest_eig_si` (lowest pair of H x = E S x by shifted inverse iteration), `eigen_mt`, `eigen_proj`
 - Singular values: `svd_refine`
 - Storage: `SymPacked` (packed symmetric BigFloat, about 1/3 of the memory, optionally on disk: `spill!`), `WidePacked` (the same for WideFloat), `PackedMatrix`
@@ -24,7 +25,7 @@ using MultiFloats
 using Mmap
 using Serialization
 using Serialization: AbstractSerializer
-using SIMD: vload, vstore, vifelse, shufflevector
+using SIMD: Vec, vload, vstore, vifelse, shufflevector
 using WideFloats: WideFloats, WideFloat
 
 # Layers: each file uses only names defined in itself or in files included before it.
@@ -52,6 +53,7 @@ include("products/syrk.jl")
 include("products/gemm.jl")
 include("products/gemm_wide.jl")
 include("products/matmul.jl")
+include("products/gemm_complex.jl")
 include("products/matvec.jl")
 include("products/structured.jl")
 include("products/symmetric.jl")
@@ -64,6 +66,7 @@ include("factor/cholesky_left_sme.jl")
 include("factor/cholesky_left_wide.jl")
 include("factor/cholesky_ooc.jl")
 include("factor/lu.jl")
+include("factor/lu_complex.jl")
 include("factor/lu_left_sme.jl")
 include("factor/lu_left_wide.jl")
 include("factor/trsm_res.jl")
