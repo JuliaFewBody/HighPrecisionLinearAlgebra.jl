@@ -15,12 +15,7 @@ function LinearAlgebra.ldiv!(A::_HPTri{T}, B::StridedVecOrMat{T}) where {T<:_HPR
     n = size(A, 1)
     size(B, 1) == n || throw(DimensionMismatch(lazy"A has size $(size(A)), B has $(size(B, 1)) rows"))
     !isempty(B) && Base.mightalias(B, parent(A)) && throw(ArgumentError("B must not be aliased with A"))
-    if A isa Union{UpperTriangular,LowerTriangular}
-        P = parent(A)
-        for j in 1:n
-            iszero(P[j, j]) && throw(SingularException(j))
-        end
-    end
+    _check_diag(A)
     T === BigFloat && _ldiv_fresh!(B)
     Bm = B isa AbstractVector ? reshape(B, :, 1) : B
     _bf_inside(() -> _trsolve!(Bm, A))
@@ -33,6 +28,14 @@ function LinearAlgebra.ldiv!(C::StridedVecOrMat{T}, A::_HPTri{T}, B::StridedVecO
     size(C) == size(B) || throw(DimensionMismatch(lazy"C has size $(size(C)), B has size $(size(B))"))
     C === B || copyto!(C, B)                     # BigFloat: shares B's elements until ldiv! replaces them
     ldiv!(A, C)
+end
+
+_check_diag(A) = nothing
+function _check_diag(A::Union{UpperTriangular,LowerTriangular})
+    P = parent(A)
+    for j in axes(P, 1)
+        iszero(P[j, j]) && throw(SingularException(j))
+    end
 end
 
 # BigFloat: new element objects at the current precision (the solvers update elements in place)

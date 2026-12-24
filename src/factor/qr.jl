@@ -148,6 +148,7 @@ panels. MultiFloat and BigFloat panels of at most `leaf` columns are factored co
 """
 function _geqrt3!(A::AbstractMatrix{E}, Tm::AbstractMatrix{E}, ws::Vector{E}=E[]; leaf::Int=0) where {E}
     m, n = size(A)
+    n <= _WIDE_QR_LEAF[] && _wide_qr(A) && return _geqr2_wide!(A, Tm)
     n <= leaf && m >= n && (E <: MultiFloat || E === BigFloat) && return _geqr2_team!(A, Tm)
     if n == 1
         τ = _larfg!(view(A, :, 1))
@@ -739,3 +740,9 @@ function qr_Q(A::AbstractMatrix{E}, Tm::AbstractMatrix{E}; thin::Bool=true) wher
     end
     qr_mulQ!(Q, A, Tm)
 end
+
+# Panel columns on the digits of WideFloats.jl: methods in qr_wide.jl.
+const _WIDE_QR = Ref(true)
+const _WIDE_QR_LEAF = Ref(32)        # widest panel factored there (n = 1000, 4 threads: 10–20% faster than 16)
+function _geqr2_wide! end
+function _wide_qr end

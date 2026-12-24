@@ -6,7 +6,7 @@ _get(::Type{X}, y::MPFRArg) where {X} = X(mpfr_set!(BigFloat(; precision=_mpfr_p
 # storage directly.
 
 function _put!(y::MPFRArg, a::WideFloat{D}) where {D}
-    (isnan(a) || iszero(a)) && return mpfr_set!(y, BigFloat(Float64(a)))
+    (!isfinite(a) || iszero(a)) && return mpfr_set!(y, BigFloat(Float64(a)))
     sh = leading_zeros(a.c.d[D]) - (64 - WideFloats.BITS)
     w = Ref(WideFloats.to_words(a.c.d, sh))
     GC.@preserve w begin
@@ -19,7 +19,7 @@ end
 function _get(::Type{WideFloat{D}}, y::MPFRArg) where {D}
     GC.@preserve y begin
         prec, s, ex, d = _mpfr_parts(y)
-        abs(ex) < Int64(1) << 40 || return ex == Base.MPFR.mpfr_special_exponent_zero ? zero(WideFloat{D}) : WideFloats.nan(WideFloat{D})
+        abs(ex) < Int64(1) << 40 || return WideFloat{D}(copysign(ex == _EZERO ? 0.0 : ex == _EINF ? Inf : NaN, s))
         n = cld(prec, 64); e = cld(ex, WideFloats.BITS)
         low = 64n - ex + WideFloats.BITS * (e - D)                         # bits of the number below the last digit
         up = low > 0 && isodd(WideFloats.word_bits(d, n, low - 1))
@@ -29,3 +29,4 @@ function _get(::Type{WideFloat{D}}, y::MPFRArg) where {D}
     end
 end
 
+@inline _mpfr_exp(x::WideFloat) = iszero(x) ? _EZERO : isfinite(x) ? exponent(x) + 1 : isnan(x) ? _ENAN : _EINF

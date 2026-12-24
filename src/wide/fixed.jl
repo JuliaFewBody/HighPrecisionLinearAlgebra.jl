@@ -25,7 +25,10 @@ const _IPMAG = reinterpret(Int64, _PMAG)
 const _WIDE_TERMS = 32          # residues: 32 · 2^25 · 2^23 = 2^53 (pieces below 2^25, powers below 2^(bp-1), primes below 2^24)
 const _WIDE_CHUNK = 7           # reconstruction: 7 · 2^23 · 2^25 < 2^51 between additions into Int64
 
-"Constants of `_CrtParams` for H fixed-point digits (52H ≥ B + 2, primes below 2^24)."
+"""
+Constants of `_CrtParams` for H fixed-point digits (52H ≥ B + up + 2, primes below 2^24). The integers are round(x·2^{B + up}) for numbers x
+in fixed point, |x| < 1/2, and the reconstructed columns are those of Z·2^{-2B - head}.
+"""
 struct _WideCrt{H}
     B::Int
     p::Vector{Float64}
@@ -35,8 +38,8 @@ struct _WideCrt{H}
     rnd::Vector{Float64}        # rnd[k]: (d + rnd) - rnd rounds digit k to the last bit kept (0: nothing to round)
     C::Matrix{Float64}          # signed 26-bit digits of c_m from the guard digit upwards; last columns: P and 2^13 P
 end
-function _WideCrt{H}(cp::_CrtParams) where {H}
-    ps = Int.(cp.p); nm = length(ps); P = prod(BigInt, ps); B = cp.B; s = 52H - B
+function _WideCrt{H}(cp::_CrtParams; up::Int=0, head::Int=0) where {H}
+    ps = Int.(cp.p); nm = length(ps); P = prod(BigInt, ps); B = cp.B; s = 52H - B - up
     s >= 2 && maximum(ps) < 2^24 || throw(ArgumentError("$H digits are too few for $B bits, or the primes are too large"))
     sym(r, p) = r > p ÷ 2 ? r - p : r
     drop = s ÷ 52                                               # whole digits below the last bit kept
@@ -46,8 +49,8 @@ function _WideCrt{H}(cp::_CrtParams) where {H}
         pw[2k-1, m] = q(52(k - 1) - s); pw[2k, m] = q(52(k - 1) + 26 - s) * 2.0^-26
     end
     rnd = [k == drop + 1 ? 1.5 * 2.0^(52 + s - 52drop) : 0.0 for k in 1:H]
-    # Z·2^{-2B} has its digit k (k = 0: guard) at the bits 52(k-1) + 2B - 52H of Z; a shift by g moves them to multiples of 52
-    L = 2B - 52H; g = mod(-L, 52); o = (L + g) ÷ 52; C = zeros(2(H + 1), nm + 2)
+    # Z·2^{-2B-head} has its digit k (k = 0: guard) at the bits 52(k-1) + 2B + head - 52H of Z; a shift by g moves them to multiples of 52
+    L = 2B + head - 52H; g = mod(-L, 52); o = (L + g) ÷ 52; C = zeros(2(H + 1), nm + 2)
     for m in 1:nm+2
         x = (m > nm ? P << (13 * (m - nm - 1)) : (Pm = P ÷ ps[m]; Pm * invmod(Pm % ps[m], ps[m]))) << g
         k = 0
@@ -59,6 +62,15 @@ function _WideCrt{H}(cp::_CrtParams) where {H}
         end
     end
     _WideCrt{H}(B, cp.p, cp.pinv, cp.f, pw, rnd, C)
+end
+
+const _WIDECRT_CACHE = Dict{Tuple{_CrtParams,Int,Int,Int},Any}()
+"`_WideCrt{H}(cp; up, head)`, cached: building it takes up to a millisecond."
+function _wide_crt(::Val{H}, cp::_CrtParams, up::Int=0, head::Int=0) where {H}
+    lock(_CRTP_LOCK) do
+        length(_WIDECRT_CACHE) < 2_CRTP_MAX || empty!(_WIDECRT_CACHE)
+        get!(() -> _WideCrt{H}(cp; up, head), _WIDECRT_CACHE, (cp, H, up, head))::_WideCrt{H}
+    end
 end
 
 """
@@ -213,6 +225,38 @@ end
     ntuple(k -> (@inline; vstore(k <= 4 ? shufflevector(c[k], c[k+4], lo4) : shufflevector(c[k-4], c[k], hi4), dst + ds * (k - 1)); nothing), Val(8))
     nothing
 end
+
+@inline function _wide_put_residues!(Fp, pb, sb, w, nm, s1, i0)
+    ld = size(Fp, 1); GC.@preserve Fp for m in 1:nm
+        dst = pointer(Fp, s1 + ld * (i0 + size(Fp, 2) * (m - 1))); src = pb + 64(m - 1); k = 0
+        while k + 8 <= w; _transpose8!(dst + 8k, 8ld, src + sb * k, sb); k += 8; end
+        for c in k+1:w, l in 1:8; unsafe_store!(dst + 8ld * (l - 1), unsafe_load(src + sb * (c - 1), l), c); end
+    end
+    nothing
+end
+
+
+"f(slot, range) on the threads, taking `chunk` items of r at a time."
+function _wide_parallel(f::F, r::UnitRange{Int}, chunk::Int) where {F}
+    isempty(r) && return nothing
+    n = min(Threads.nthreads(), cld(length(r), chunk))
+    n == 1 && return f(1, r)
+    next = Threads.Atomic{Int}(first(r))
+    @sync for slot in 1:n
+        Threads.@spawn while true
+            a = Threads.atomic_add!(next, chunk)
+            a > last(r) && break
+            f(slot, a:min(a + chunk - 1, last(r)))
+        end
+    end
+    nothing
+end
+
+"Digits (`WideFloat{D}`) used inside for numbers of `bits` bits: few sizes, so that they can be compiled with the package."
+const _WIDE_SIZES = (6, 8, 11, 16, 21)
+_wide_size(bits::Int) = findfirst(D -> WideFloats.BITS * (D - 1) + 1 >= bits, _WIDE_SIZES)
+# Float64x2 is as fast with its own arithmetic
+const _WideElem = Union{BigFloat,WideFloat,MultiFloat{Float64,3},MultiFloat{Float64,4}}
 
 # --- a block of numbers, eight rows at a time ---
 "Rows 1:8g and n columns of numbers with D digits: digits [lane, digit, group, column], exponents and signs [lane, group, column]."

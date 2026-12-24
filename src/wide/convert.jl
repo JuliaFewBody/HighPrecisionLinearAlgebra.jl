@@ -85,12 +85,50 @@ end
     end
 end
 
-function _diag_scales!(eL, A::AbstractMatrix{<:WideFloat})
-    @inbounds for i in eachindex(eL)
-        x = A[i, i]
-        x > 0 || return false                                     # also NaN
-        eL[i] = cld(exponent(x) + 1, 2) + 1
-    end
-    true
+# Eight numbers at once: the rows i0 + 1:i0 + n (n ≤ 8, the others are zero) of column j
+@inline _wide_eight(::Val{D}, A, i0::Int, n::Int, j::Int) where {D} =
+    WideFloats.join_lanes(ntuple(l -> (@inline; l <= n ? _wide_get(WideFloat{D}, A, i0 + l, j).c : zero(WideFloat{D}).c), Val(8)))
+@inline function _wide_eight(::Val{D}, A::StridedMatrix{MultiFloat{Float64,N}}, i0::Int, n::Int, j::Int) where {D,N}
+    _from_limbs(ntuple(k -> (@inline; _WF(ntuple(l -> (@inline; l <= n ? (@inbounds A[i0+l, j]._limbs[k]) : 0.0), Val(8)))), Val(N)), WideFloat{D})
 end
-_fincode(x::WideFloat) = isnan(x) ? 1 : iszero(x) || abs(x.c.e) < Int64(1) << 34 ? 0 : 2
+@inline function _wide_put_eight!(A, i0::Int, n::Int, j::Int, x::_WCore8{D}) where {D}
+    for l in 1:n; _wide_set!(A, i0 + l, j, WideFloat{D}(WideFloats.lane(x, l))); end
+end
+@inline function _wide_put_eight!(A::StridedMatrix{MultiFloat{Float64,N}}, i0::Int, n::Int, j::Int, x::_WCore8) where {N}
+    y = Ref(_to_limbs(x, Val(N)))
+    GC.@preserve y begin
+        p = Ptr{Float64}(pointer_from_objref(y))
+        for l in 1:n; @inbounds A[i0+l, j] = MultiFloat{Float64,N}(ntuple(k -> (@inline; unsafe_load(p, l + 8(k - 1))), Val(N))); end
+    end
+end
+
+# Columns 0..H of the numbers x·2^{-e} (|x| < 2^{e-1}) directly from their storage, without the floating form in between.
+# st: scratch for 8(H + 1) Int64.
+"Columns 0..H of one BigFloat at st[l], st[l + 8], ..."
+@inline function _fixed_columns!(st::Ptr{Int64}, l::Int, x, e::Int, ::Val{H}) where {H}
+    GC.@preserve x begin
+        prec, sg, ex, d = _mpfr_parts(x); n = (prec + 63) >> 6; z = ex < -(Int64(1) << 40); m = Int64(sg < 0 ? -1 : 0)
+        p0 = e - ex + 64n - 52(H + 1)                                # bit of the mantissa at the bottom of column 0
+        for k in 0:H
+            pos = p0 + 52k; w = pos >> 6; sh = pos & 63
+            lo = !z && 0 <= w < n ? unsafe_load(d, w + 1) : UInt64(0); hi = !z && 0 <= w + 1 < n ? unsafe_load(d, w + 2) : UInt64(0)
+            v = reinterpret(Int64, ((lo >> sh) | ((hi << 1) << (63 - sh))) & WideFloats.MASK)
+            unsafe_store!(st, (v ⊻ m) - m, l + 8k)
+        end
+    end
+    nothing
+end
+@inline _load_columns(st::Ptr{Int64}, ::Val{H}) where {H} = ntuple(k -> (@inline; vload(_WI, st + 64(k - 1))), Val(H + 1))
+"The eight numbers get(l), l = 1..n (zero for l > n), in columns with the scales e."
+@inline _fixed_eight(get::G, ::Type{T}, n::Int, e::_WI, h::Val{H}, st) where {G,T<:WideFloat,H} =
+    _to_fixed(WideFloats.join_lanes(ntuple(l -> (@inline; l <= n ? get(l).c : zero(T).c), Val(8))), e, h)
+@inline function _fixed_eight(get::G, ::Type{BigFloat}, n::Int, e::_WI, h::Val{H}, st) where {G,H}
+    for l in 1:n; _fixed_columns!(st, l, get(l), e[l], h); end
+    for l in n+1:8, k in 0:H; unsafe_store!(st, 0, l + 8k); end
+    _load_columns(st, h)
+end
+@inline function _fixed_eight(get::G, ::Type{MultiFloat{Float64,N}}, n::Int, e::_WI, ::Val{H}, st) where {G,N,H}
+    a = _pow2(-(e >> 1)); b = _pow2((e >> 1) - e)
+    x = ntuple(k -> (@inline; _WF(ntuple(l -> (@inline; l <= n ? get(l)._limbs[k] : 0.0), Val(8)))), Val(N))
+    _limb_digits(map(v -> v * a * b, x), Val(H + 1))
+end

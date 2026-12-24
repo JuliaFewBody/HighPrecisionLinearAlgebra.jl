@@ -104,12 +104,6 @@ function _chol_info(P::AbstractMatrix)
 end
 
 """
-Whether the lower triangle of A in rows r0:M is finite (`_isfin`). The Ozaki Cholesky entries check this first: the
-residue products treat NaN and ±Inf as 0 (review 2026-12-12 14:28, #1: `chol_lower_ozaki!` returned true with NaN in L).
-"""
-_lower_allfinite(A::AbstractMatrix, r0::Int=1) = _lower_code(A, r0) == 0
-
-"""
 The largest `_fincode` in the lower triangle of A, rows r0:M of columns j1:j2: 0 all usable by the residue products,
 1 a NaN or ±Inf, 2 (BigFloat) a finite element with an exponent beyond ±2^40.
 """

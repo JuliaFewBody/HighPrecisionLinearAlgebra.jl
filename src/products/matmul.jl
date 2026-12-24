@@ -76,9 +76,9 @@ end
 
 "Whether `_gemm!` multiplies an M×K block like A (BigFloat: at the precision of A) by a K×N block with `gemm_ozaki!`."
 function _gemm_ozaki(A::AbstractMatrix{T}, M::Int, N::Int, K::Int) where {T}
-    if T <: _HPReal
+    if T <: Union{_HPReal,WideFloat}
         _MATMUL[] === :naive ? false : _MATMUL[] === :ozaki ? true :
-            matmul_method(T, M, N, K; bits=T === BigFloat ? _prec(A) : nbits_of(T)) === :ozaki
+            matmul_method(T <: WideFloat ? BigFloat : T, M, N, K; bits=T === BigFloat ? _prec(A) : nbits_of(T)) === :ozaki
     else
         T <: MultiFloat && K >= 32 && M * N >= 1024
     end

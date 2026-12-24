@@ -298,6 +298,12 @@ end
 # info).
 function _lu_left_sme! end
 
+# Left-looking path with dgemm products and the digits of WideFloats.jl: methods in lu_left_wide.jl.
+const _WIDE_LU = Ref(true)
+const _WIDE_LU_NB = Ref(64)          # panel width, a multiple of `_WIDE_LU_SW`
+function _lu_left_wide! end
+function _wide_lu end
+
 # Residue-form triangular solves for many right-hand sides: methods in trsm_res.jl (`_trsm_res_use(B, n)` says whether
 # `trsm_lower_unit!` / `trsm_upper!` take it, `_trsm_res!(B, T, upper, leaf)` solves).
 function _trsm_res_use end
@@ -367,7 +373,8 @@ function lu_ozaki!(A::AbstractMatrix{T}; leaf::Int=16, method::Symbol=:auto, nb:
         return ipiv, (nb > 0 ? _lu_left_sme!(A, ipiv; nb, times) : _lu_left_sme!(A, ipiv; times))
     end
     k == 0 && return ipiv, 0
-    info = _lu_rec!(A, 1, k, ipiv, leaf)
+    info = method !== :recursive && _wide_lu(A, k) && _lu_rows_close(A) && _allfinite(A) &&
+           _lu_left_wide!(n > k ? view(A, :, 1:k) : A, ipiv; nb=nb > 0 ? nb : _WIDE_LU_NB[], times) ? 0 : _lu_rec!(A, 1, k, ipiv, leaf)
     if n > k                                        # wide: swaps and L⁻¹ on the remaining columns
         _swaprows!(A, ipiv, 1:k, k+1:n)
         trsm_lower_unit!(view(A, 1:k, k+1:n), view(A, 1:k, 1:k); drops=true)

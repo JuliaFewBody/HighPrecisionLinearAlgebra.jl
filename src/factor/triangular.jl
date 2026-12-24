@@ -160,13 +160,13 @@ Y ← L⁻¹Y (L lower triangular, its upper triangle is not read). Recursive: w
 Y₁ ← L₁₁⁻¹Y₁, Y₂ −= L₂₁Y₁ (a residue product, `gemm_ozaki!`), Y₂ ← L₂₂⁻¹Y₂. Blocks of at most `leaf` rows are solved
 in extended precision, the columns of Y in parallel (`leaf` ≤ 0: chosen by the element type and the number of columns
 of Y, `_trsm_leaf`, as for `trsm_lower_unit!`; measured 2026-12-12 11:02, results/m6_2026-12-12_trsm_leaf_rule.tsv).
-Element types other than BigFloat and MultiFloat use `ltri_solve!`.
+Element types other than BigFloat, MultiFloat and WideFloat use `ltri_solve!`.
 """
 function trsm_lower_ozaki!(Y::AbstractMatrix{T}, L::AbstractMatrix{T}; leaf::Int=0) where {T}
     _bf_outer(Y) && return _bf_entry(() -> trsm_lower_ozaki!(Y, L; leaf), Y)
     M = size(Y, 1)
     size(L) == (M, M) || throw(DimensionMismatch("L is $(size(L)), Y has $M rows"))
-    T === BigFloat || T <: MultiFloat || return ltri_solve!(Y, L)
+    T === BigFloat || T <: Union{MultiFloat,WideFloat} || return ltri_solve!(Y, L)
     leaf <= 0 && (leaf = _trsm_leaf(T, size(Y, 2)))
     M == 0 || _trsm_rec!(Y, L, 1, M, leaf)
     Y

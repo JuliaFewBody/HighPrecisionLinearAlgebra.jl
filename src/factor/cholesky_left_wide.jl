@@ -3,12 +3,7 @@
 # triangular solve and residues in one pass over the rows, and the finished panel is copied back. The products of residues
 # and the stored residues of L are those of the dgemm path.
 
-"Digits (`WideFloat{D}`) used inside for numbers of `bits` bits: few sizes, so that they can be compiled with the package."
-const _WIDE_SIZES = (6, 8, 11, 16, 21)
 const _WIDE_MIN = Ref(96)           # smallest matrix for this path
-_wide_size(bits::Int) = findfirst(D -> WideFloats.BITS * (D - 1) + 1 >= bits, _WIDE_SIZES)
-# Float64x2 is as fast with its own arithmetic
-const _WideElem = Union{BigFloat,WideFloat,MultiFloat{Float64,3},MultiFloat{Float64,4}}
 _wide_chol(A, bits::Int, M::Int, done::Int) = _WIDE[] && eltype(A) <: _WideElem && done == 0 && M >= _WIDE_MIN[] && _wide_size(bits) !== nothing
 
 "Whether `chol_lower_crt_left!` takes this path by default for an n × n matrix like A."
@@ -84,31 +79,6 @@ function _wide_rows!(P::_WidePanel{D}, G, Fp, gs, s1::Int, s2::Int, ev, recon::B
     end
     nothing
 end
-@inline function _wide_put_residues!(Fp, pb, sb, w, nm, s1, i0)
-    ld = size(Fp, 1); GC.@preserve Fp for m in 1:nm
-        dst = pointer(Fp, s1 + ld * (i0 + size(Fp, 2) * (m - 1))); src = pb + 64(m - 1); k = 0
-        while k + 8 <= w; _transpose8!(dst + 8k, 8ld, src + sb * k, sb); k += 8; end
-        for c in k+1:w, l in 1:8; unsafe_store!(dst + 8ld * (l - 1), unsafe_load(src + sb * (c - 1), l), c); end
-    end
-    nothing
-end
-
-"f(slot, range) on the threads, taking `chunk` items of r at a time."
-function _wide_parallel(f::F, r::UnitRange{Int}, chunk::Int) where {F}
-    isempty(r) && return nothing
-    n = min(Threads.nthreads(), cld(length(r), chunk))
-    n == 1 && return f(1, r)
-    next = Threads.Atomic{Int}(first(r))
-    @sync for slot in 1:n
-        Threads.@spawn while true
-            a = Threads.atomic_add!(next, chunk)
-            a > last(r) && break
-            f(slot, a:min(a + chunk - 1, last(r)))
-        end
-    end
-    nothing
-end
-
 function _wide_copy_in!(P::_WidePanel, A, j1::Int, j2::Int)
     last = size(A, 1) - j1 + 1; ng = size(P.d, 3)
     GC.@preserve A _wide_parallel(1:cld(ng, 8), 1) do _, r
@@ -131,7 +101,7 @@ _chol_left_wide!(A, eL, bits::Int, nb::Int; times=nothing, keep::Bool=false) =
 function _chol_left_wide!(A, eL, bits::Int, nb::Int, ::Val{D}, times, keep::Bool) where {D}
     done = _WidePanel{D}[]
     M = size(A, 1); Mp = 8cld(M, 8); nb = 8cld(min(nb, 96), 8); sw = 16; nt = Threads.nthreads()
-    cp = _crt_params(bits, max(Mp, _WIDE_MIN[])); nm = length(cp.p); wc = _WideCrt{D}(cp)
+    cp = _crt_params(bits, max(Mp, _WIDE_MIN[])); nm = length(cp.p); wc = _wide_crt(Val(D), cp)
     bk = _LeftDgemm(cp, _calloc_array(Float64, Mp, nb, nm), Array{Float64,3}[], Int[], _CrtTmp[], _ResTmp[])
     bufs = [_wide_scratch(D, nm, sw) for _ in 1:nt]; tr = _WideTriangle{D}(sw); ev = zeros(Int, Mp)
     panels = [(j, min(j + nb - 1, M)) for j in 1:nb:M]
@@ -177,4 +147,13 @@ function _wide_direct!(A::AbstractMatrix{<:WideFloat}; nb::Int=256, ifma::Bool=h
     M = LinearAlgebra.checksquare(A); eL = Vector{Int}(undef, M)
     !ifma && !sme && _wide_chol(A, _nbits(A), M, done) && _lower_code(A) == 0 && _diag_scales!(eL, A) || return nothing
     _chol_left_wide!(A, eL, _nbits(A), max(1, min(nb, M)); times, keep=true)
+end
+
+function _diag_scales!(eL, A::AbstractMatrix{<:WideFloat})
+    @inbounds for i in eachindex(eL)
+        x = A[i, i]
+        x > 0 || return false                                     # also NaN
+        eL[i] = cld(exponent(x) + 1, 2) + 1
+    end
+    true
 end

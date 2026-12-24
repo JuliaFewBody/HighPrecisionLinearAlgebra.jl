@@ -40,10 +40,11 @@
             @test_throws ArgumentError gemm_mt!(S, T.(rand(30, 30)), S)
             @test_throws ArgumentError gemm_ozaki1!(S, S, S)
         end
-        for x in (BigFloat(NaN), BigFloat(Inf), BigFloat(-Inf), BigFloat(0), BigFloat(-0.0), BigFloat(1), BigFloat(2)^-10^9, BigFloat(2)^10^9)
+        for x in (BigFloat(NaN), BigFloat(Inf), BigFloat(-Inf), BigFloat(0), BigFloat(-0.0), BigFloat(1), BigFloat(2)^-10^7, BigFloat(2)^10^7)
             @test HighPrecisionLinearAlgebra._isfin(x) == isfinite(x)
         end
-        # 8: exponents beyond ±2^40 (were 0, or an exponent outside MPFR's range)
+        # 8: exponents beyond the limit, ±2^24 (were 0, or an exponent outside MPFR's range)
+        @test !HighPrecisionLinearAlgebra._isfin(BigFloat(2)^(2^25)) && !HighPrecisionLinearAlgebra._isfin(BigFloat(2)^(-2^25))
         @test !HighPrecisionLinearAlgebra._isfin(BigFloat(2)^(2^41)) && !HighPrecisionLinearAlgebra._isfin(BigFloat(2)^(-2^41))
         for f in (gemm_ozaki!, gemm_ozaki1!)
             C = zeros(BigFloat, 1, 1); f(C, fill(BigFloat(2)^(-2^41), 1, 1), fill(BigFloat(2)^(2^41), 1, 1)); @test C[1, 1] == 1

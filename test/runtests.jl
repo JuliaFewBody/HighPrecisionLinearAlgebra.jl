@@ -295,6 +295,7 @@ end
     end
 end
 
+HP._WIDE_GEMM[] = false      # the dgemm path with its own rounding, which these paths share
 @testset "matrix products: SME backend and Ozaki scheme I" begin
     # residue products on SME (if available) and Ozaki scheme I give the same integers as the dgemm residue scheme
     backends = has_sme() ? (:blas, :sme) : (:blas,)
@@ -354,6 +355,7 @@ end
         @test_throws ArgumentError gemm_ozaki!(zeros(Float64x2, 2, 2), ones(Float64x2, 2, 2), ones(Float64x2, 2, 2); backend=:sme)
     end
 end
+HP._WIDE_GEMM[] = true
 
 @testset "Ozaki II: primes chosen by the bits the inputs use" begin
     for U in (Float64x4, BigFloat)
@@ -496,6 +498,7 @@ end
     end
 end
 
+HP._WIDE_GEMM[] = false      # the dgemm path with its own rounding, which the IFMA path shares
 @testset "matrix products: IFMA backend (emulated off x86)" begin
     # the IFMA residue products give the same integers as the dgemm ones; off x86 the two instructions are emulated
     withenv("HPLA_IFMA_EMULATE" => "1") do
@@ -535,6 +538,7 @@ end
         HP.has_ifma() || @test_throws ArgumentError gemm_ozaki!(zeros(Float64x2, 2, 2), ones(Float64x2, 2, 2), ones(Float64x2, 2, 2); backend=:ifma)
     end
 end
+HP._WIDE_GEMM[] = true
 
 include("int8.jl")
 
@@ -1097,6 +1101,7 @@ include("threads_paths.jl")
 include("gemm_memory.jl")
 include("numbertypes.jl")
 include("cholesky_wide.jl")
+include("wide_products.jl")
 
 @testset "inverse" begin
     for (U, n, tol) in ((BigFloat, 80, 1e-85), (Float64x4, 80, 1e-55))

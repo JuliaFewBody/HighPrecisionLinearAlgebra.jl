@@ -24,8 +24,8 @@ function _recon_blocks!(f::F, tmps, M1::Int, nc::Int) where {F}
 end
 
 """
-Whether every element of A is finite and, for BigFloat, has an exponent within ±2^40 (`_isfin`), threaded for large arrays
-(2026-12-12 review: the Ozaki paths treated NaN and ±Inf as 0, BigFloat exponents below −2^40 as 0, and wrote exponents
+Whether every element of A is finite and, for BigFloat and WideFloat, has an exponent within ±2^24 (`_isfin`), threaded for large arrays
+(2026-12-12 review: the Ozaki paths treated NaN and ±Inf as 0, BigFloat exponents far below as 0, and wrote exponents
 beyond MPFR's range; such inputs now go to `gemm_mt!`, which computes as the generic product does).
 """
 _allfinite(A::AbstractMatrix) = _all_of(_isfin, A)
@@ -43,16 +43,19 @@ function _all_of(f, A::AbstractMatrix)
 end
 _isfin(x) = isfinite(x)
 # MPFR marks zero, NaN and ±Inf by the exponents MPFR_EXP_MIN + 1, + 2 and + 3: one load instead of two ccalls. The
-# scaled integers of the Ozaki paths need |exponent| < 2^40 (`_row_scale`); zero is fine.
-_isfin(x::BigFloat) = (e = x.exp; e == typemin(Clong) + 1 || -(1 << 40) < e < (1 << 40))
-_isfin(x::Union{PElem,Ptr{BigFloat}}) = (e = _mpfr_exp(x); e == _EZERO || -(1 << 40) < e < (1 << 40))  # SymPacked, PackedMatrix
+# scaled integers of the Ozaki paths need |exponent| < 2^40 (`_row_scale`), those on the digits of WideFloats.jl 2^25 (`_fld52`); zero is fine.
+const _EXPLIM = 1 << 24
+_isfin(x::WideFloat) = _fincode(x) == 0
+_isfin(x::BigFloat) = (e = x.exp; e == typemin(Clong) + 1 || -_EXPLIM < e < _EXPLIM)
+_isfin(x::Union{PElem,Ptr{BigFloat}}) = (e = _mpfr_exp(x); e == _EZERO || -_EXPLIM < e < _EXPLIM)  # SymPacked, PackedMatrix
 
-# 0: finite with |exponent| < 2^40 (or zero); 1: NaN or ±Inf; 2: finite, exponent beyond ±2^40 (review 2026-12-12
+# 0: finite with |exponent| < 2^24 (or zero); 1: NaN or ±Inf; 2: finite, exponent beyond ±2^24 (review 2026-12-12
 # afternoon R1: the Cholesky entries returned false, "not positive definite", for such finite matrices).
 _fincode(x) = isfinite(x) ? 0 : 1
 _fincode(x::BigFloat) = _fincode_exp(x.exp)
+_fincode(x::WideFloat) = _fincode_exp(_mpfr_exp(x))
 _fincode(x::Union{PElem,Ptr{BigFloat}}) = _fincode_exp(_mpfr_exp(x))
-_fincode_exp(e) = e == _EZERO || -(1 << 40) < e < (1 << 40) ? 0 : e <= _EZERO + 2 ? 1 : 2
+_fincode_exp(e) = e == _EZERO || -_EXPLIM < e < _EXPLIM ? 0 : e <= _EZERO + 2 ? 1 : 2
 
 "`C` must not be `A` or `B` (2026-12-12 review: wrong results, depending on the size)."
 _check_dense_out(C) = C isa SymPacked && throw(ArgumentError(   # (i, j) and (j, i) are one element: updated twice
@@ -101,7 +104,9 @@ function gemm_ozaki!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::AbstractMatr
     backend in (:int8, :int8_cuda) &&
         return _crt_plain(() -> _gemm_ozaki_int8!(C, A, B, sub, wc, times, Val(backend === :int8 ? :cpu : :cuda)), C)
     backend === :blas || throw(ArgumentError("unknown backend $backend"))
-    bits = _nbits(C); cp, offA, offB = _crt_offsets(_input_bits(A, B, bits, K), K); nm = length(cp.p); nt = Threads.nthreads()
+    bits = _nbits(C)
+    _wide_gemm(C, bits) && return _gemm_ozaki_wide!(C, A, B, sub, wc, times)
+    cp, offA, offB = _crt_offsets(_input_bits(A, B, bits, K), K); nm = length(cp.p); nt = Threads.nthreads()
     rts = [_ResTmp(cp, K) for _ in 1:nt]; tmps = [_CrtTmp(cp, bits) for _ in 1:nt]
     wc = min(wc, N)
     FA = _calloc_array(Float64, K, M1, nm); FB = _calloc_array(Float64, K, wc, nm); G = _calloc_array(Float64, M1, wc, nm)
@@ -157,7 +162,6 @@ exercise the blocks (benchmark/gemm/row_blocks.jl to time them).
 """
 const _SME_A_BYTES = Ref(0)
 _sme_mem_budget() = floor(Int, _SME_MEMFRAC[] * Sys.total_memory())
-_sme_a_budget() = _SME_A_BYTES[] > 0 ? _SME_A_BYTES[] : _sme_mem_budget()
 
 """
 Bytes that `_gemm_ozaki_sme_rows!` allocates for M rows of A, N columns of B and inner length K with nm primes (as it
@@ -716,3 +720,7 @@ function _gemm_ozaki_sme_batch!(Cs, As, Bs, sub::Bool, times)
     end
     Cs
 end
+
+# On the digits of WideFloats.jl: methods in gemm_wide.jl.
+function _wide_gemm end
+function _gemm_ozaki_wide! end

@@ -8,6 +8,7 @@
 int8_full(T, m, n) = T === BigFloat ? (rand(BigFloat, m, n) .- 0.5) .* BigFloat(2) .^ rand(-300:300, m) :
     (X = T.(randn(m, n)); r = 53; while r < HP.nbits_of(T); X .+= T.(randn(m, n)) .* T(2.0)^-r; r += 53; end; X)
 
+HP._WIDE_GEMM[] = false      # the dgemm path with its own rounding, which the Int8 path shares
 @testset "INT8 Ozaki II: CPU reference of the GPU Int8 products" begin
     mk(T, m, n) = T === BigFloat ? (rand(BigFloat, m, n) .- 0.5) .* BigFloat(2) .^ rand(-300:300, m) :
                                    T.(randn(m, n)) .+ T.(randn(m, n)) .* eps(Float64)
@@ -245,3 +246,4 @@ end
     end
     @test !latest(HP._int8_device_ok, Val(:cuda))
 end
+HP._WIDE_GEMM[] = true

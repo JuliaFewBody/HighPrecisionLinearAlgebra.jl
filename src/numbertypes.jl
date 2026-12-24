@@ -20,6 +20,8 @@ macro number_type(T)
         LinearAlgebra.mul!(C::StridedMatrix{X}, A::$H._HPMat{X}, B::$H._HPStruct{X}, α::Number, β::Number) where {X<:$X} = $H._hp_struct_mul!(C, A, B, α, β)
         LinearAlgebra.mul!(y::StridedVector{X}, A::$H._HPMat{X}, x::StridedVector{X}, α::Number, β::Number) where {X<:$X} = $H._nt_mv!(y, A, x, α, β)
         LinearAlgebra.ldiv!(A::$H._HPTri{X}, B::StridedMatrix{X}) where {X<:$X} = $H._nt_ldiv!(A, B)
+        LinearAlgebra.ldiv!(C::StridedMatrix{X}, A::$H._HPTri{X}, B::StridedMatrix{X}) where {X<:$X} =
+            (axes(C) == axes(B) || throw(DimensionMismatch("C and B have different sizes")); C === B || copyto!(C, B); $H._nt_ldiv!(A, C))
         LinearAlgebra.cholesky!(A::$H._HPSymH{X}, p::LinearAlgebra.NoPivot=LinearAlgebra.NoPivot(); check::Bool=true) where {X<:$X} = $H._nt_cholesky!(A, p, check)
         LinearAlgebra.lu!(A::StridedMatrix{X}, p::LinearAlgebra.RowMaximum; check::Bool=true, allowsingular::Bool=false) where {X<:$X} = $H._nt_lu!(A, p, check, allowsingular)
         LinearAlgebra.qr!(A::StridedMatrix{X}, p::LinearAlgebra.NoPivot) where {X<:$X} = $H._nt_qr!(A, p)
@@ -55,6 +57,7 @@ _nt_out(::Type{X}, B::AbstractArray{Complex{BigFloat}}) where {X} = Complex{X}.(
 "f(copies of the matrices in BigFloat), at the precision of their type"
 _nt_big(f, A::AbstractMatrix{X}...) where {X} = setprecision(() -> f(map(_nt_in, A)...), BigFloat, precision(X))
 _nt_generic(n) = _MATMUL[] === :generic || n < _LA_LU_MIN
+# LinearAlgebra's methods are used also for extreme exponents: Julia widens the exponent range of MPFR on one thread only
 
 _nt_eigen(::Type{X}, f, A...) where {X} = _nt_wrap(X, _nt_big(f, A...))
 _nt_wrap(::Type{X}, F::LinearAlgebra.Eigen) where {X} = LinearAlgebra.Eigen(_nt_out(X, F.values), _nt_out(X, F.vectors))
@@ -74,6 +77,8 @@ function _nt_gemm!(C::AbstractMatrix{X}, A, B, sub; kw...) where {X}
     M, K = size(A); K2, N = size(B)
     K == K2 && size(C) == (M, N) || throw(DimensionMismatch("C $(size(C)) ≠ A $(size(A)) × B $(size(B))"))
     (M == 0 || N == 0 || K == 0) && return C
+    _allfinite(A) && _allfinite(B) || return gemm_mt!(C, A, B; sub)
+    _wide_mul_direct!(C, A, B, sub; kw...) && return C
     P = PackedMatrix(M, N; precision=precision(X))
     setprecision(() -> _bf_inside(() -> gemm_ozaki!(P, _nt_packed(A), _nt_packed(B); kw...)), BigFloat, precision(X))
     GC.@preserve P _foreach_chunk(1:N) do js
@@ -107,6 +112,8 @@ function _nt_mv!(y, A, x, α, β)
 end
 
 _wide_direct!(A; kw...) = nothing            # WideFloat: factor/cholesky_left_wide.jl
+_wide_mul_direct!(C, A, B, sub; kw...) = false          # WideFloat: products/gemm_wide.jl
+_wide_lu_direct!(A) = nothing                # WideFloat: factor/lu_left_wide.jl
 "Cholesky `f!` on a packed copy of the lower triangle; A stays unchanged if it is not positive definite."
 function _nt_chol!(f!, A::StridedMatrix{X}; kw...) where {X}
     info = f! === chol_lower_crt_left! ? _wide_direct!(A; kw...) : nothing
@@ -135,7 +142,7 @@ function _nt_sym_back!(A::StridedMatrix{X}, P::SymPacked, up::Bool) where {X}
 end
 function _nt_cholesky!(A::_HPSymH{X}, p, check::Bool) where {X}
     P = parent(A); n = LinearAlgebra.checksquare(P); up = A.uplo == 'U'
-    _nt_generic(n) && return invoke(LinearAlgebra.cholesky!, Tuple{_LA_SYMH,LinearAlgebra.NoPivot}, A, p; check)
+    (_nt_generic(n) || _lower_code(up ? transpose(P) : P) == 2) && return invoke(LinearAlgebra.cholesky!, Tuple{_LA_SYMH,LinearAlgebra.NoPivot}, A, p; check)
     info = _wide_direct!(up ? transpose(P) : P)
     if info !== nothing
         check && LinearAlgebra.checkpositivedefinite(info)
@@ -149,14 +156,16 @@ function _nt_cholesky!(A::_HPSymH{X}, p, check::Bool) where {X}
     LinearAlgebra.Cholesky(P, A.uplo, info)
 end
 function _nt_lu!(A::StridedMatrix{X}, p, check::Bool, allowsingular::Bool) where {X}
-    _nt_generic(min(size(A)...)) && return LinearAlgebra.generic_lufact!(A, p; check, allowsingular)
+    (_nt_generic(min(size(A)...)) || !_allfinite(A)) && return LinearAlgebra.generic_lufact!(A, p; check, allowsingular)
+    ipiv = _wide_lu_direct!(A)
+    ipiv === nothing || return LinearAlgebra.LU{X,typeof(A),typeof(ipiv)}(A, ipiv, 0)
     F = _nt_big(B -> lu!(B, p; check, allowsingular), A)
     _nt_back!(A, F.factors)
     LinearAlgebra.LU{X,typeof(A),typeof(F.ipiv)}(A, F.ipiv, F.info)
 end
 function _nt_qr!(A::StridedMatrix{X}, p) where {X}
     piv = p isa LinearAlgebra.ColumnNorm
-    _nt_generic(min(size(A)...)) && return piv ? LinearAlgebra.qrfactPivotedUnblocked!(A) : LinearAlgebra.qrfactUnblocked!(A)
+    (_nt_generic(min(size(A)...)) || !_allfinite(A)) && return piv ? LinearAlgebra.qrfactPivotedUnblocked!(A) : LinearAlgebra.qrfactUnblocked!(A)
     F = _nt_big(B -> qr!(B, p), A)
     _nt_back!(A, F.factors); τ = _nt_out(X, F.τ)
     piv ? LinearAlgebra.QRPivoted{X,typeof(A),typeof(τ),typeof(F.jpvt)}(A, τ, F.jpvt) : LinearAlgebra.QR{X,typeof(A),typeof(τ)}(A, τ)
@@ -166,11 +175,13 @@ function _nt_ldiv!(A::_HPTri{X}, B::StridedMatrix{X}) where {X}
     size(B, 1) == n || throw(DimensionMismatch(lazy"A has size $(size(A)), B has $(size(B, 1)) rows"))
     _nt_generic(min(n, size(B, 2))) && return invoke(LinearAlgebra.ldiv!, Tuple{LinearAlgebra.UpperOrLowerTriangular,AbstractVecOrMat}, A, B)
     Base.mightalias(B, parent(A)) && throw(ArgumentError("B must not be aliased with A"))
+    X <: WideFloat && (_check_diag(A); return _trsolve!(B, A))                 # as it is, with `_nt_gemm!`
     _nt_back!(B, setprecision(() -> ldiv!(_nt_in(A), _nt_in(B)), BigFloat, precision(X)))
 end
 function _nt_trsm!(Y::StridedMatrix{X}, L::StridedMatrix{X}; kw...) where {X}
     M = size(Y, 1)
     size(L) == (M, M) || throw(DimensionMismatch("L is $(size(L)), Y has $M rows"))
     min(M, size(Y, 2)) < _LA_LU_MIN && return ltri_solve!(Y, L)
+    X <: WideFloat && return invoke(trsm_lower_ozaki!, Tuple{AbstractMatrix{X},AbstractMatrix{X}}, Y, L; kw...)
     _nt_back!(Y, setprecision(() -> trsm_lower_ozaki!(_nt_in(Y), parent(_nt_in(LowerTriangular(L))); kw...), BigFloat, precision(X)))
 end
