@@ -10,7 +10,7 @@ authors:
   - family-names: Ohno
     given-names: Shuhei
     affiliation: "Yokohama City University / RIKEN"
-version: 0.1.7
+version: 0.1.8
 license: MIT
 repository-code: "https://github.com/JuliaFewBody/HighPrecisionLinearAlgebra.jl"
 keywords:

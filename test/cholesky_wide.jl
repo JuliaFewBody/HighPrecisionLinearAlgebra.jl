@@ -100,3 +100,33 @@ end
         @test_throws PosDefException cholesky(Symmetric(N, uplo))
     end
 end
+
+@testset "wide: numbers next to powers of 2, $D digits" for D in HW._WIDE_SIZES
+    rng = MersenneTwister(D); lane(x::HW._WCore8{E}, l) where {E} = big(WideFloat{E}(WideFloats.lane(x, l)))
+    setprecision(BigFloat, 1200) do
+        wrong = zeros(Int, 3)
+        for t in 1:300
+            v = [rand(rng, (-1, 1)) * (1 + rand(rng, (-1, -1, 0, 1)) * big(2.0)^-rand(rng, 1:52D-60)) * big(2.0)^rand(rng, (-52, -9, 0, 1, 52, 104)) for _ in 1:8]
+            w = WideFloat{D}.(v); v = big.(w); x = WideFloats.join_lanes(ntuple(l -> w[l].c, 8)); e = HW._WI(ntuple(l -> exponent(v[l]) + 2 + (t % 3) * 4, 8))
+            y = HW._from_fixed(HW._balance(HW._to_fixed(x, e, Val(D))), e, Val(D))
+            wrong[1] += count(l -> abs(lane(y, l) - v[l]) > abs(v[l]) * big(2.0)^(12 - 52D), 1:8)
+            for N in (3, 4)
+                z = HW._to_limbs(x, Val(N)); s = [sum(big(z[n][l]) for n in 1:N) for l in 1:8]
+                wrong[2] += count(l -> abs(s[l] - v[l]) > abs(v[l]) * big(2.0)^(-52N), 1:8)
+                r = HW._from_limbs(z, WideFloat{D}); wrong[3] += count(l -> abs(lane(r, l) - s[l]) > abs(s[l]) * big(2.0)^(8 - 52 * min(D, 21)), 1:8)
+            end
+        end
+        @test wrong == [0, 0, 0]
+    end
+end
+
+@testset "wide: Cholesky of a unit diagonal with small entries, $T" for T in (Float64x3, Float64x4, Wide256, BigFloat)
+    setprecision(BigFloat, 256) do
+        for k in (20, 53, 60, 104, 120), M in (100, 200)
+            G = randn(MersenneTwister(M), M, M); S = [i == j ? T(1.0) : T(G[i, j] + G[j, i]) * T(2.0)^-k for i in 1:M, j in 1:M]
+            A = fresh(S); @test T === BigFloat || T <: MultiFloat ? _wide_chol!(A) : HW._wide_direct!(A) == 0
+            e(x) = x isa MultiFloat ? sum(BigFloat, x._limbs) : BigFloat(x)
+            L = tril(e.(A)); @test all(>(0), diag(L)) && maximum(abs, L * L' - e.(S)) < 100 * big(2.0)^-HW._nbits(S)
+        end
+    end
+end

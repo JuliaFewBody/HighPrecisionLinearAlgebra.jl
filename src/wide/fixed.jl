@@ -61,7 +61,10 @@ function _WideCrt{H}(cp::_CrtParams) where {H}
     _WideCrt{H}(B, cp.p, cp.pinv, cp.f, pw, rnd, C)
 end
 
-"Signed columns 0..H (0: guard) -> digits 1..H in [-2^51, 2^51]."
+"""
+Signed columns 0..H (0: guard) -> digits 1..H in [-2^51, 2^51]; the last column counts modulo 2^52. The number the digits stand for is
+in (-1/2, 1/2). Just below 1/2 the last digit rounds up to 2^51, which is -2^51 modulo 2^52: `_top_digit` finds its sign.
+"""
 @generated function _balance(t::NTuple{L,_WI}) where {L}
     q = quote
         Base.@_inline_meta
@@ -70,8 +73,14 @@ end
     for k in 2:L
         push!(q.args, :(v = t[$k] + c; c = (v + $(1 << 51)) >> 52; $(Symbol(:d, k)) = _digit_float(v - (c << 52))))
     end
-    push!(q.args, Expr(:tuple, [Symbol(:d, k) for k in 2:L]...))
+    d = Expr(:tuple, [Symbol(:d, k) for k in 2:L]...)
+    push!(q.args, :(any($(Symbol(:d, L)) == _WF(-2.0^51)) ? _top_digit($d) : $d))
     q
+end
+"The digits d with the last one, where it is -2^51, turned into 2^51 if the rest is negative."
+@noinline function _top_digit(d::NTuple{H,_WF}) where {H}
+    r = _WF(0.0); for k in 1:H-1; r = muladd(r, _WF(2.0^-52), d[k]); end            # digits below 2^51: the sum has the sign of the rest
+    ntuple(k -> (@inline; k == H ? vifelse((d[H] == _WF(-2.0^51)) & (r < _WF(0.0)), _WF(2.0^51), d[H]) : d[k]), Val(H))
 end
 
 """
