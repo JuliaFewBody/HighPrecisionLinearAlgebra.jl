@@ -65,6 +65,9 @@ include("eigen/eigen_mt.jl")
 include("eigen/lowest.jl")
 include("eigen/refine.jl")
 
+# other number types: copied into BigFloat storage and back
+include("numbertypes.jl")
+
 include("precompile.jl")
 
 export chol_lower!, chol_lower_persist!, chol_lower_ozaki!, llt_solve!, lt_solve!, ltri_solve!, trsm_lower_ozaki!, copy_leading!

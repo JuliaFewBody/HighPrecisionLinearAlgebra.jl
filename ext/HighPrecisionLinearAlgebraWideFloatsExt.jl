@@ -1,0 +1,36 @@
+# Matrices of WideFloats.jl numbers: digits are copied to and from the words of BigFloat storage directly.
+module HighPrecisionLinearAlgebraWideFloatsExt
+
+using LinearAlgebra
+using HighPrecisionLinearAlgebra: HighPrecisionLinearAlgebra, @number_type, MPFRArg, mpfr_set!, _mpfr_parts, _MPFRHdr
+using WideFloats: WideFloats, WideFloat
+
+@number_type WideFloat
+
+const BITS = WideFloats.BITS
+
+function HighPrecisionLinearAlgebra._put!(y::MPFRArg, a::WideFloat{D}) where {D}
+    (isnan(a) || iszero(a)) && return mpfr_set!(y, BigFloat(Float64(a)))
+    sh = leading_zeros(a.c.d[D]) - (64 - BITS)
+    w = Ref(WideFloats.to_words(a.c.d, sh))
+    GC.@preserve w begin
+        h = Ref(_MPFRHdr(64 * length(w[]), signbit(a) ? -1 : 1, BITS * a.c.e - sh, Ptr{UInt64}(Base.unsafe_convert(Ptr{eltype(w)}, w))))
+        GC.@preserve h mpfr_set!(y, Ptr{BigFloat}(Base.unsafe_convert(Ptr{_MPFRHdr}, h)))
+    end
+    return y
+end
+
+function HighPrecisionLinearAlgebra._get(::Type{WideFloat{D}}, y::MPFRArg) where {D}
+    GC.@preserve y begin
+        prec, s, ex, d = _mpfr_parts(y)
+        abs(ex) < Int64(1) << 40 || return ex == Base.MPFR.mpfr_special_exponent_zero ? zero(WideFloat{D}) : WideFloats.nan(WideFloat{D})
+        n = cld(prec, 64); e = cld(ex, BITS)
+        low = 64n - ex + BITS * (e - D)                         # bits of the number below the last digit
+        up = low > 0 && isodd(WideFloats.word_bits(d, n, low - 1))
+        c, over = WideFloats.carry(ntuple(k -> (@inline; reinterpret(Int64, WideFloats.word_bits(d, n, low + BITS * (k - 1))) + (k == 1 && up)), Val(D)), UInt64)
+        C = WideFloats.Core1{D}
+        return WideFloat{D}(over == 0 ? C(c, e, s < 0 ? -1 : 0) : C(WideFloats.one_digit(C, 1).d, e + 1, s < 0 ? -1 : 0))
+    end
+end
+
+end

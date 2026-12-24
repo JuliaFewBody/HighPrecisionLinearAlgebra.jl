@@ -1088,6 +1088,7 @@ include("gemm_review.jl")
 include("factor_review.jl")
 include("threads_paths.jl")
 include("gemm_memory.jl")
+include("numbertypes.jl")
 
 @testset "inverse" begin
     for (U, n, tol) in ((BigFloat, 80, 1e-85), (Float64x4, 80, 1e-55))

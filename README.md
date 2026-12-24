@@ -4,7 +4,8 @@
 [![CI](https://github.com/JuliaFewBody/HighPrecisionLinearAlgebra.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/JuliaFewBody/HighPrecisionLinearAlgebra.jl/actions/workflows/CI.yml?query=branch%3Amain)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24542848.svg)](https://doi.org/10.5281/zenodo.24542848)
 
-Parallel dense linear algebra in extended precision (`BigFloat`, and `Float64x2`/`Float64x4` from MultiFloats.jl).
+Parallel dense linear algebra in extended precision (`BigFloat`, `Float64x2`/`Float64x4` from MultiFloats.jl, and the numbers of
+[WideFloats.jl](https://github.com/JuliaFewBody/WideFloats.jl)).
 
 - Matrix products, the Cholesky, LU and QR factorizations and triangular solves put their cubic work into Ozaki-scheme
   products: the operands are scaled to integers, the integers are reduced modulo several primes, the residue products
@@ -55,6 +56,17 @@ U, σ, W, info = svd_refine(A)              # singular value decomposition
 ```
 
 Start Julia with threads (`julia -t 16`).
+
+## Other number types
+
+After `using HighPrecisionLinearAlgebra, WideFloats`, dense matrices of `WideFloat` numbers work in `A * B`, `cholesky`, `lu`, `qr`,
+`eigen`, `svd`, `A \ B`, `gemm_ozaki!`, `chol_lower_crt_left!`, `chol_lower_ozaki!` and `trsm_lower_ozaki!`, and the results have the
+type of the input. The matrix is copied into BigFloat storage of the same precision and back, which takes about 3% of the time of
+a Cholesky factorization at M = 1200. For another real number type `T`, one line turns the same on:
+
+```julia
+HighPrecisionLinearAlgebra.@number_type T
+```
 
 ## Performance status
 
