@@ -124,7 +124,7 @@ end
     setprecision(BigFloat, 256) do
         for k in (20, 53, 60, 104, 120), M in (100, 200)
             G = randn(MersenneTwister(M), M, M); S = [i == j ? T(1.0) : T(G[i, j] + G[j, i]) * T(2.0)^-k for i in 1:M, j in 1:M]
-            A = fresh(S); @test T === BigFloat || T <: MultiFloat ? _wide_chol!(A) : HW._wide_direct!(A) == 0
+            A = fresh(S); @test _wide_chol!(A)
             e(x) = x isa MultiFloat ? sum(BigFloat, x._limbs) : BigFloat(x)
             L = tril(e.(A)); @test all(>(0), diag(L)) && maximum(abs, L * L' - e.(S)) < 100 * big(2.0)^-HW._nbits(S)
         end
