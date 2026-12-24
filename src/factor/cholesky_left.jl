@@ -20,7 +20,9 @@ of the finished columns of L are kept and every element of L is reconstructed fr
 The residue products: with `ifma = true` (the default on CPUs with AVX-512 IFMA) 52-bit integer multiply-add with
 primes below 2^52; else with `sme = true` (the default on Apple M4 and later, see `has_sme`; `HPLA_SME=0` turns it off)
 Arm SME int16 → int64 outer products with primes below 2^16, the residues of L kept as Int16; otherwise Float64 dgemms
-with primes below about 2^23. On all paths each panel is factored left-looking in sub-panels of 8 columns, and all give
+with primes below about 2^23. On the dgemm path, matrices of Float64x3, Float64x4, WideFloat or BigFloat up to 1041 bits
+from M = 96 on are factored with the digits of WideFloats.jl, eight rows at a time (at `done = 0`; panels of at most 96
+columns). On all other paths each panel is factored left-looking in sub-panels of 8 columns, and all give
 the same result. `leaf`, `ozmin` and `wc` are accepted for compatibility and unused.
 
 If a diagonal element is not positive (zero, negative, NaN or ±Inf) before any work, false is returned and A is left
@@ -34,7 +36,8 @@ rounding (it is not bit-identical).
 `times = Dict{Symbol,Float64}()` receives the seconds spent in each phase: `:products` (residue products over the
 previous panels), `:products_panel` (inside a panel; on the SME path most of them run during the other phases and this
 is the time the CPU threads wait for them), `:reconstruction`, `:panel` (extended-precision factorization of the
-sub-panels) and `:residues`.
+sub-panels) and `:residues`. With the digits of WideFloats.jl: `:copy`, `:products`, `:products_panel`, `:panel` (triangles on
+the diagonal) and `:rows` (reconstruction, solve and residues of the rows below, in one pass).
 
 Extra memory: about M²/2 × (number of primes) × 8 bytes for the residues of L (14 primes on the IFMA path and 34 on
 the dgemm path for 320 bits), × 2 bytes on the SME path (44 primes).
@@ -62,6 +65,7 @@ function chol_lower_crt_left!(A::AbstractMatrix{T}; nb::Int=256, leaf::Int=16, o
         end
     end
     sme && return _with_blas_threads(() -> _chol_left_sme!(A, eL, bits, nb; sw=_IFMA_SW[], done, times), 1)
+    _wide_chol(A, bits, M, done) && return _chol_left_wide!(A, eL, bits, nb; times) == 0
     nt = Threads.nthreads(); sw = _IFMA_SW[]
     bk = _LeftDgemm(bits, nb, M; kres=max(nb, done))
     panels = [(k1, min(k1 + nb - 1, M)) for k1 in done+1:nb:M]
@@ -106,6 +110,13 @@ end
 
 # SME path: methods in cholesky_left_sme.jl (`_chol_left_sme!(A, eL, bits, nb; sw, done, times)`).
 function _chol_left_sme! end
+
+# Panels with the digits of WideFloats.jl: methods in cholesky_left_wide.jl.
+function _chol_left_wide! end
+function _wide_chol end
+
+"Whether the dgemm path factors its panels with `_chol_left_wide!` where it applies (switch for comparisons and tests)."
+const _WIDE = Ref(true)
 
 "Rows m+1:M of columns 1:m of L from the factored leading block L₁₁ (rows m+1:M hold A₂₁): L₂₁ = A₂₁L₁₁⁻ᵀ."
 function _left_rows!(A::AbstractMatrix{T}, m::Int) where {T}

@@ -167,7 +167,8 @@ end
             @test maximum(abs.(sort(σ; rev=true) - sort(d; rev=true))) <= tol * nA
             @test issorted(σ; rev=true)             # at full precision (`_SVD_SORTFULL`; the pairs tie in Float64)
             G = svd(A)
-            @test G.S == σ                          # the refined values, not GenericLinearAlgebra's
+            # the refined values, not GenericLinearAlgebra's, which `svd` uses after maxit = 30 iterations
+            @test info.iters < 30 ? G.S == σ : maximum(abs.(G.S - σ)) <= tol * nA
         end
         @test HP._SVD_UNSCALE[] && HP._SVD_UNSCALE_ALL[] && HP._SVD_SMALL[] && HP._SVD_FULLGAP[] && HP._SVD_SORTFULL[]
     end

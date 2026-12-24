@@ -211,7 +211,7 @@ function LinearAlgebra.cholesky!(A::_HPSymH{T}, ::LinearAlgebra.NoPivot=LinearAl
     up = A.uplo == 'U'
     T === BigFloat && _fresh_tri!(P, !up)                    # (the other triangle may be undefined: `cholesky` copies one)
     up && _copy_tri!(P, true)                                 # the upper triangle into the lower one
-    ok = _bf_inside(() -> n <= _LA_CHOL_SMALL ? chol_lower!(P) : n < _chol_left_from() ? chol_lower_ozaki!(P) : chol_lower_crt_left!(P))
+    ok = _bf_inside(() -> n <= _LA_CHOL_SMALL ? chol_lower!(P) : n < _chol_left_from() && !_wide_default(P) ? chol_lower_ozaki!(P) : chol_lower_crt_left!(P))
     info = ok ? 0 : _chol_info(P)
     up && _copy_tri!(P, false)                                # Lᵀ into the upper triangle
     check && LinearAlgebra.checkpositivedefinite(info)

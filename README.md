@@ -17,7 +17,8 @@ Parallel dense linear algebra in extended precision (`BigFloat`, `Float64x2`/`Fl
   memory-mapped file (`spill!`); `chol_lower_ozaki_ooc!` factors a matrix on disk within a given RAM budget.
 - `chol_lower_crt_left!` is a left-looking Cholesky with Ozaki scheme II that keeps the residues of L and rounds every
   element once; it is the fastest for M ≳ 1000. On CPUs with AVX-512 IFMA (52-bit integer multiply-add) its residue products use
-  primes below 2^52, otherwise Float64 dgemm. The right-looking `chol_lower_ozaki!` needs less memory and gives the same
+  primes below 2^52, otherwise Float64 dgemm; with dgemm, the work on the numbers themselves is done eight rows at a time on the
+  digits of WideFloats.jl for `Float64x3`, `Float64x4`, `WideFloat` and `BigFloat` up to 1041 bits. The right-looking `chol_lower_ozaki!` needs less memory and gives the same
   result as the out-of-core `chol_lower_ozaki_ooc!`.
 
 ## Functions
@@ -41,7 +42,9 @@ objects (use `fresh`).
 Requires [Julia](https://julialang.org/install/) 1.12 or later.
 
 ```julia
-import Pkg; Pkg.add(url="https://github.com/JuliaFewBody/HighPrecisionLinearAlgebra.jl.git")
+import Pkg
+Pkg.add(url="https://github.com/JuliaFewBody/WideFloats.jl")                      # first: a dependency
+Pkg.add(url="https://github.com/JuliaFewBody/HighPrecisionLinearAlgebra.jl.git")
 using HighPrecisionLinearAlgebra, LinearAlgebra
 setprecision(BigFloat, 320)
 X = rand(BigFloat, 300, 300) .- 0.5
@@ -55,14 +58,14 @@ A = fresh(X)
 U, σ, W, info = svd_refine(A)              # singular value decomposition
 ```
 
-Start Julia with threads (`julia -t 16`).
+Start Julia with threads (`julia -t 16`). The installation compiles for several minutes, so that the first calls are fast.
 
 ## Other number types
 
 After `using HighPrecisionLinearAlgebra, WideFloats`, dense matrices of `WideFloat` numbers work in `A * B`, `cholesky`, `lu`, `qr`,
 `eigen`, `svd`, `A \ B`, `gemm_ozaki!`, `chol_lower_crt_left!`, `chol_lower_ozaki!` and `trsm_lower_ozaki!`, and the results have the
-type of the input. The matrix is copied into BigFloat storage of the same precision and back, which takes about 3% of the time of
-a Cholesky factorization at M = 1200. For another real number type `T`, one line turns the same on:
+type of the input. The matrix is copied into BigFloat storage of the same precision and back, except in the Cholesky factorization on
+CPUs without AVX-512 IFMA, which works on the digits of these numbers directly. For another real number type `T`, one line turns the same on:
 
 ```julia
 HighPrecisionLinearAlgebra.@number_type T

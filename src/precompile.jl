@@ -23,12 +23,21 @@ function _precompile_calls(A::Matrix{T}, B::Matrix{T}, chol::Bool) where {T}
     nothing
 end
 
+# Cholesky on the digits of WideFloats.jl: one method instance per size
+function _precompile_wide(::Val{D}) where {D}
+    S = [WideFloat{D}(i == j ? 105 : 1 / (i + j)) for i in 1:104, j in 1:104]
+    _wide_default(S) || return nothing
+    cholesky(Symmetric(S)); chol_lower_crt_left!(setprecision(() -> SymPacked(BigFloat.(S)), BigFloat, precision(WideFloat{D})))
+    nothing
+end
+
 function _precompile_workload()
     for T in (Float64x2, Float64x4), n in (64, 300)
         _precompile_calls(T.(rand(n, n) .- 0.5), T.(rand(n, n) .- 0.5), true)
     end
     _precompile_calls(Float64x3.(rand(64, 64) .- 0.5), Float64x3.(rand(64, 64) .- 0.5), true)
     _precompile_calls(BigFloat.(rand(64, 64) .- 0.5), BigFloat.(rand(64, 64) .- 0.5), false)
+    _precompile_wide.(Val.(_WIDE_SIZES))
     nothing
 end
 

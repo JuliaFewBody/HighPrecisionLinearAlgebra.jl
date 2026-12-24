@@ -1038,8 +1038,9 @@ end
     M = 300; X = Float64x4.(randn(M, M)) ./ M; S = X'X + I
     d = [Float64x4(2.0^rand(-30:30)) for _ in 1:M]; Sd = [S[i, j] * d[i] * d[j] for i in 1:M, j in 1:M]
     for A in (S, Sd)
-        L1 = fresh(A); @test chol_lower!(L1); tril!(L1)
-        rel(L) = maximum(Float64(abs(L[i, j] - L1[i, j]) / sqrt(A[i, i] * A[j, j])) for j in 1:M for i in j:M)
+        big_(x) = sum(BigFloat, x._limbs)                    # the reference in 512 bits: `chol_lower!` in Float64x4 is less accurate
+        L1 = setprecision(() -> (B = big_.(A); @test chol_lower!(B); B), BigFloat, 512)
+        rel(L) = setprecision(() -> maximum(Float64(abs(big_(L[i, j]) - L1[i, j]) / sqrt(big_(A[i, i]) * big_(A[j, j]))) for j in 1:M for i in j:M), BigFloat, 512)
         Lr = fresh(A); @test chol_lower_ozaki!(Lr; nb=64); tril!(Lr)
         L2 = fresh(A); @test chol_lower_crt_left!(L2; nb=64, ifma=false); tril!(L2)
         @test rel(L2) <= 4 * rel(Lr) + 1e-60
@@ -1089,6 +1090,7 @@ include("factor_review.jl")
 include("threads_paths.jl")
 include("gemm_memory.jl")
 include("numbertypes.jl")
+include("cholesky_wide.jl")
 
 @testset "inverse" begin
     for (U, n, tol) in ((BigFloat, 80, 1e-85), (Float64x4, 80, 1e-55))

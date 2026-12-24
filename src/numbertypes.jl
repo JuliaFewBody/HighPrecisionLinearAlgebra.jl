@@ -41,10 +41,6 @@ end
 
 nbits_of(::Type{T}) where {T<:AbstractFloat} = precision(T)
 
-# One element into BigFloat storage and back. Extensions add faster methods for their types.
-_put!(y::MPFRArg, x::Real) = mpfr_set!(y, BigFloat(x; precision=_mpfr_parts(y)[1]))
-_get(::Type{X}, y::MPFRArg) where {X} = X(mpfr_set!(BigFloat(; precision=_mpfr_parts(y)[1]), y))
-
 _nt_new(::Type{X}) where {X} = BigFloat(; precision=precision(X))
 # BigFloat copies of the arguments (only the stored triangle of a symmetric or triangular one), all objects new
 _nt_in(A::StridedVecOrMat{X}) where {X} = _hp_setall!((i, j) -> _put!(_nt_new(X), A[i, j]), similar(A, BigFloat))
@@ -110,8 +106,11 @@ function _nt_mv!(y, A, x, α, β)
     _hp_mv!(y, A, x, α, β)
 end
 
+_wide_direct!(A; kw...) = nothing            # WideFloat: factor/cholesky_left_wide.jl
 "Cholesky `f!` on a packed copy of the lower triangle; A stays unchanged if it is not positive definite."
 function _nt_chol!(f!, A::StridedMatrix{X}; kw...) where {X}
+    info = f! === chol_lower_crt_left! ? _wide_direct!(A; kw...) : nothing
+    info === nothing || return info == 0
     P = _nt_sym(A, false); ok = f!(P; kw...)
     ok && _nt_sym_back!(A, P, false)
     ok
@@ -137,6 +136,11 @@ end
 function _nt_cholesky!(A::_HPSymH{X}, p, check::Bool) where {X}
     P = parent(A); n = LinearAlgebra.checksquare(P); up = A.uplo == 'U'
     _nt_generic(n) && return invoke(LinearAlgebra.cholesky!, Tuple{_LA_SYMH,LinearAlgebra.NoPivot}, A, p; check)
+    info = _wide_direct!(up ? transpose(P) : P)
+    if info !== nothing
+        check && LinearAlgebra.checkpositivedefinite(info)
+        return LinearAlgebra.Cholesky(P, A.uplo, info)
+    end
     S = _nt_sym(P, up)
     ok = n < _chol_left_from() ? chol_lower_ozaki!(S) : chol_lower_crt_left!(S)
     info = ok ? 0 : _chol_info(S)

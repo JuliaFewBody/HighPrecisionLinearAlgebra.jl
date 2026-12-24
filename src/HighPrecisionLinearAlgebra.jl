@@ -24,6 +24,8 @@ using MultiFloats
 using Mmap
 using Serialization
 using Serialization: AbstractSerializer
+using SIMD: vload, vstore, vifelse, shufflevector
+using WideFloats: WideFloats, WideFloat
 
 # Layers: each file uses only names defined in itself or in files included before it.
 # core: element types, threads, storage (RAM and disk)
@@ -40,6 +42,8 @@ include("ozaki/ifma.jl")
 include("ozaki/sme.jl")
 include("ozaki/slices.jl")
 include("ozaki/int8.jl")
+# wide: eight numbers at a time on the digits of WideFloats.jl
+include("wide/fixed.jl")
 # products: symmetric updates, general products, symmetric matrix operations
 include("products/syrk.jl")
 include("products/gemm.jl")
@@ -52,6 +56,9 @@ include("factor/triangular.jl")
 include("factor/cholesky.jl")
 include("factor/cholesky_left.jl")
 include("factor/cholesky_left_sme.jl")
+include("wide/numbers.jl")
+include("wide/convert.jl")
+include("factor/cholesky_left_wide.jl")
 include("factor/cholesky_ooc.jl")
 include("factor/lu.jl")
 include("factor/lu_left_sme.jl")
@@ -67,6 +74,7 @@ include("eigen/refine.jl")
 
 # other number types: copied into BigFloat storage and back
 include("numbertypes.jl")
+@number_type WideFloat
 
 include("precompile.jl")
 
