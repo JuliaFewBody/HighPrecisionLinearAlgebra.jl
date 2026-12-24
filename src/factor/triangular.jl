@@ -153,12 +153,12 @@ end
     nothing
 end
 
-@inline function _dot_sub!(b::AbstractVector{WideFloat{D}}, L::_WideMat{D}, k, r) where {D}
+@inline function _dot_sub!(b::AbstractVector{WideFloat{D}}, L::_WideLower{D}, k, r) where {D}
     s = _wide_coldot(L, k, b, r)
     @inbounds b[k] -= s
     nothing
 end
-@inline function _axpy_rows!(b::AbstractVector{WideFloat{D}}, L::_WideMat{D}, rows, k1, k2) where {D}
+@inline function _axpy_rows!(b::AbstractVector{WideFloat{D}}, L::_WideLower{D}, rows, k1, k2) where {D}
     i = first(rows)
     while i + 7 <= last(rows)
         t = _lanes8(b, i)

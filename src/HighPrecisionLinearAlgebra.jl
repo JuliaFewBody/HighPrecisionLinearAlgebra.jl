@@ -13,7 +13,7 @@ Ogita–Aishima iterations. Extended-precision inner loops use in-place MPFR ope
 - LU, QR and inverse: `lu_ozaki!`, `lu_solve!`, `inv_ozaki`, `trsm_lower_unit!`, `trsm_upper!`, `qr_ozaki!`, `qr_mulQ!`, `qr_Q`
 - Eigenvalues: `eigen_refine`, `lowest_eig_si` (lowest pair of H x = E S x by shifted inverse iteration), `eigen_mt`, `eigen_proj`
 - Singular values: `svd_refine`
-- Storage: `SymPacked` (packed symmetric BigFloat, about 1/3 of the memory, optionally on disk: `spill!`), `PackedMatrix`
+- Storage: `SymPacked` (packed symmetric BigFloat, about 1/3 of the memory, optionally on disk: `spill!`), `WidePacked` (the same for WideFloat), `PackedMatrix`
 - In-place MPFR operations: `mpfr_add!`, `mpfr_mul!`, `mpfr_fma!`, …
 """
 module HighPrecisionLinearAlgebra
@@ -46,6 +46,7 @@ include("ozaki/int8.jl")
 include("wide/fixed.jl")
 include("wide/numbers.jl")
 include("wide/convert.jl")
+include("wide/packed.jl")
 # products: symmetric updates, general products, symmetric matrix operations
 include("products/syrk.jl")
 include("products/gemm.jl")
@@ -87,7 +88,7 @@ export chol_lower_crt_left!, has_ifma, has_sme, cpu_features, chol_lower_ozaki_o
 export gemm_ozaki!, gemm_ozaki_batch!, gemm_ozaki1!, gemm_mt!, mul_ozaki, set_matmul!, matmul_method, matmul_time, lu_ozaki!, lu_solve!, trsm_lower_unit!, trsm_upper!, inv_ozaki, qr_ozaki!, qr_mulQ!, qr_Q, eigen_refine, svd_refine
 export eigen_mt, eigen_proj, xtHx_mt
 export lowest_eig_si, shifted_lower, shifted_lower!, add_lowrank_lower!
-export SymPacked, PackedMatrix, sympacked_elbytes, symv!, diagonal_scale!, fresh, release_task_refs, set_bigfloat_entry!
+export SymPacked, WidePacked, PackedMatrix, sympacked_elbytes, symv!, diagonal_scale!, fresh, release_task_refs, set_bigfloat_entry!
 export mpfr_ptr, mpfr_add!, mpfr_sub!, mpfr_mul!, mpfr_mul_si!, mpfr_mul_2si!, mpfr_set!, mpfr_powi!, mpfr_exp!, mpfr_div!,
        mpfr_neg!, mpfr_fma!, mpfr_sqrt!
 

@@ -86,3 +86,9 @@ end
 # (the quotient is capped before `floor`: `budget=Inf` or > 1e22 threw InexactError, review 2026-12-12 #7)
 _ooc_width(budget::Real, rows::Int, elb::Int, nb::Int) =
     max(nb, (floor(Int, min((budget - 2rows * nb * elb) / (rows * elb), typemax(Int) ÷ 4)) ÷ nb) * nb)
+
+# `WidePacked`: factored in its BigFloat storage
+for f in (:chol_lower!, :chol_lower_persist!, :chol_lower_ozaki!, :chol_lower_crt_left!, :chol_lower_ozaki_ooc!)
+    @eval $f(A::WidePacked; kw...) = _at_prec(() -> $f(A.P; kw...), A.P)
+end
+trsm_lower_ozaki!(Y::StridedMatrix{WideFloat{D}}, L::WidePacked{D}; kw...) where {D} = trsm_lower_ozaki!(Y, Matrix(L); kw...)
