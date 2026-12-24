@@ -54,6 +54,7 @@ include("products/matmul.jl")
 include("products/matvec.jl")
 include("products/structured.jl")
 include("products/symmetric.jl")
+include("products/symmetric_wide.jl")
 # factor: triangular solves, Cholesky, LU, QR, inverse
 include("factor/triangular.jl")
 include("factor/cholesky.jl")

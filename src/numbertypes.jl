@@ -77,6 +77,7 @@ function _nt_gemm!(C::AbstractMatrix{X}, A, B, sub; kw...) where {X}
     M, K = size(A); K2, N = size(B)
     K == K2 && size(C) == (M, N) || throw(DimensionMismatch("C $(size(C)) ≠ A $(size(A)) × B $(size(B))"))
     (M == 0 || N == 0 || K == 0) && return C
+    _check_alias(C, A, B)
     _allfinite(A) && _allfinite(B) || return gemm_mt!(C, A, B; sub)
     _wide_mul_direct!(C, A, B, sub; kw...) && return C
     P = PackedMatrix(M, N; precision=precision(X))
@@ -166,6 +167,7 @@ end
 function _nt_qr!(A::StridedMatrix{X}, p) where {X}
     piv = p isa LinearAlgebra.ColumnNorm
     (_nt_generic(min(size(A)...)) || !_allfinite(A)) && return piv ? LinearAlgebra.qrfactPivotedUnblocked!(A) : LinearAlgebra.qrfactUnblocked!(A)
+    X <: WideFloat && return _hp_qr!(A, p)                                    # as it is, with `_nt_gemm!`
     F = _nt_big(B -> qr!(B, p), A)
     _nt_back!(A, F.factors); τ = _nt_out(X, F.τ)
     piv ? LinearAlgebra.QRPivoted{X,typeof(A),typeof(τ),typeof(F.jpvt)}(A, τ, F.jpvt) : LinearAlgebra.QR{X,typeof(A),typeof(τ)}(A, τ)

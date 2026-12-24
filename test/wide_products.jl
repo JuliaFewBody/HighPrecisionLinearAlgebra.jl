@@ -86,7 +86,7 @@ end
             C = copy(C0); gemm_ozaki!(C, A, B; sub); R = _high(() -> ex.(C0) + (sub ? -1 : 1) * _loops(ex.(A), ex.(B)))
             @test maximum(abs, ex.(C) - R) < 100u && maximum(abs, ex.(C) - ex.(old(() -> gemm_ozaki!(copy(C0), A, B; sub)))) < 100u
         end
-        @test_throws ArgumentError gemm_ozaki!(A, A, _rn(T, k, k, 4))
+        @test_throws ArgumentError gemm_ozaki!(A, A, _rn(T, k, k, 4)); @test_throws ArgumentError old(() -> gemm_ozaki!(A, A, _rn(T, k, k, 4)))
     end
     for (m, n) in ((120, 120), (150, 100), (100, 130))
         A = _rn(T, m, n, 5); F = lu(A); F0 = old(() -> lu(A))
@@ -103,6 +103,26 @@ end
         A[40, 40] = zero(T); @test_throws SingularException LowerTriangular(A) \ B
         @test_throws DimensionMismatch ldiv!(similar(B, 90, m + 1), UpperTriangular(A), B)
     end
+    for (m, n) in ((100, 100), (130, 70), (60, 90)), p in (NoPivot(), ColumnNorm())
+        A = _rn(T, m, n, 13); b = _rn(T, m, 2, 14); F = qr(A, p); Q = Matrix(F.Q); P = p isa NoPivot ? A : A[:, F.p]; G = _high(() -> qr(ex.(A), p) \ ex.(b))
+        @test eltype(F.factors) == T && _high(() -> norm(_loops(ex.(Q), ex.(F.R)) - ex.(P)) / norm(ex.(A))) < 400u
+        @test _high(() -> norm(_loops(permutedims(ex.(Q)), ex.(Q)) - I)) < 400u && norm(F.Q' * (F.Q * b) - b) < 400u * norm(b)
+        @test _high(() -> norm(ex.(F \ b) - G) / norm(G)) < 1e5u
+    end
+    for n in (5, 8, 61, 150), s in (T(1), T(2)^(Int64(1) << 33))                                     # symmetric products, solves, H − σS
+        A = _rn(T, n, n, 15); A = (A + A') * s; S = _rn(T, n, n, 16); x = _rn(T, n, 1, 17)[:]; σ = T(1) / 7
+        L = tril(_rn(T, n, n, 18)) + T(4n) * I; y = similar(x); a, l, v = _high(() -> (_ex.(A / s), _ex.(L), _ex.(x)))
+        @test _high(() -> norm(_ex.(HWP.symv!(y, A, x) / s) - vec(_loops(a, reshape(v, :, 1)))) / norm(a) / norm(v)) < 50u
+        z = HWP.llt_solve!(copy(x), L); w = HWP.lt_solve!(copy(x), L)
+        @test _high(() -> norm(vec(_loops(l, _loops(permutedims(l), reshape(_ex.(z), :, 1)))) - v) / norm(v)) < 1e3u
+        @test _high(() -> norm(vec(_loops(permutedims(l), reshape(_ex.(w), :, 1))) - v) / norm(v)) < 1e3u
+        B = HWP.shifted_lower!(fill(T(9), n, n), A, S, σ)
+        @test all(B[i, j] == (i >= j ? A[i, j] - σ * S[i, j] : T(9)) for i in 1:n, j in 1:n)
+    end
+    let A = _rn(T, 40, 40, 19), x = _rn(T, 40, 1, 20)[:]
+        A = A + A'; A[3, 5] = A[5, 3] = T(Inf); y = HWP.symv!(similar(x), A, x)
+        @test all(i -> isfinite(y[i]) == !(i in (3, 5)), 1:40)
+    end
     Z = _rn(T, 110, 110, 6); Z[:, 7] .= zero(T); @test lu(Z; check=false).info == 7 && lu(copy(Z); check=false).p == old(() -> lu(Z; check=false)).p
     for x in (T(Inf), T(-Inf), T(NaN))
         A = _rn(T, 40, 40, 7); A[3, 5] = x; P = A * _rn(T, 40, 40, 8)
@@ -111,6 +131,7 @@ end
     for k in (22, 25, 33, 41)                                                                      # beyond the exponents of the fast paths
         s = T(2)^(Int64(1) << k); A = _rn(T, 100, 100, 9); B = A * s; F = lu(B)
         @test norm((B * A) / s - A * A) < 100u * norm(A * A) && F.p == lu(A).p && norm((F.L * F.U - B[F.p, :]) / s) < 400u * norm(A)
+        G = qr(B, ColumnNorm()); @test norm((Matrix(G.Q) * G.R - B[:, G.p]) / s) < 400u * norm(A) && norm(G \ B[:, 1:2] - Matrix{T}(I, 100, 2)) < 1e6u
         P = A' * A; C = cholesky(Symmetric(P * s)); C2 = cholesky(Symmetric(P * s, :L)); Q = qr(B)
         @test norm(C.L * C.L' / s - P) < 400u * norm(P) && norm(C2.L * C2.L' / s - P) < 400u * norm(P) && norm((Matrix(Q.Q) * Q.R - B) / s) < 400u * norm(A)
     end

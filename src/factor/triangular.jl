@@ -153,6 +153,21 @@ end
     nothing
 end
 
+@inline function _dot_sub!(b::AbstractVector{WideFloat{D}}, L::_WideMat{D}, k, r) where {D}
+    s = _wide_coldot(L, k, b, r)
+    @inbounds b[k] -= s
+    nothing
+end
+@inline function _axpy_rows!(b::AbstractVector{WideFloat{D}}, L::_WideMat{D}, rows, k1, k2) where {D}
+    i = first(rows)
+    while i + 7 <= last(rows)
+        t = _lanes8(b, i)
+        for k in k1:k2; t -= _lanes8(L, i, k) * WideFloats.WideVec(@inbounds b[k]); end
+        _lanes8!(b, t, i); i += 8
+    end
+    @inbounds for k in k1:k2, l in i:last(rows); b[l] -= L[l, k] * b[k]; end
+end
+
 """
     trsm_lower_ozaki!(Y, L; leaf=0) -> Y
 

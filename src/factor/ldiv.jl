@@ -78,7 +78,9 @@ end
 # `F.Q`, `F \ b` (least squares), `F.R` work as for the generic result. Below `_LA_LU_MIN` rows or columns, and with
 # `set_matmul!(:generic)`, the generic method stays. BigFloat elements become new objects at the current
 # `precision(BigFloat)` first, as in `lu!` above. Pivoted QR (`ColumnNorm()`): below.
-function LinearAlgebra.qr!(A::StridedMatrix{T}, ::LinearAlgebra.NoPivot) where {T<:_HPReal}
+LinearAlgebra.qr!(A::StridedMatrix{T}, p::LinearAlgebra.NoPivot) where {T<:_HPReal} = _hp_qr!(A, p)
+LinearAlgebra.qr!(A::StridedMatrix{T}, p::LinearAlgebra.ColumnNorm) where {T<:_HPReal} = _hp_qr!(A, p)
+function _hp_qr!(A::StridedMatrix{T}, ::LinearAlgebra.NoPivot) where {T}
     if _MATMUL[] === :generic || min(size(A)...) < _LA_LU_MIN
         return LinearAlgebra.qrfactUnblocked!(A)
     end
@@ -104,10 +106,12 @@ end
 # `_LA_LU_MIN` (a matrix that is nearly rank-deficient in Float64 from the start), with `set_matmul!(:generic)` and below
 # `_LA_LU_MIN` rows or columns, the generic loop stays.
 const _QRCP_TRUST = 1000.0
-function LinearAlgebra.qr!(A::StridedMatrix{T}, ::LinearAlgebra.ColumnNorm) where {T<:_HPReal}
+function _hp_qr!(A::StridedMatrix{T}, ::LinearAlgebra.ColumnNorm) where {T}
     m, n = size(A); k = min(m, n)
     (_MATMUL[] === :generic || k < _LA_LU_MIN) && return LinearAlgebra.qrfactPivotedUnblocked!(A)
-    R64, _, jp = LinearAlgebra.LAPACK.geqp3!(Float64.(A))
+    A64 = Float64.(A)
+    all(isfinite, A64) || return LinearAlgebra.qrfactPivotedUnblocked!(A)     # beyond the exponents of Float64
+    R64, _, jp = LinearAlgebra.LAPACK.geqp3!(A64)
     tol = _QRCP_TRUST * max(m, n) * eps(Float64) * abs(R64[1, 1])
     r = 0
     while r < k && abs(R64[r + 1, r + 1]) > tol
@@ -258,12 +262,12 @@ end
 # n = 1000: 0.86 s of the 1.40 s). `set_matmul!(:generic)` restores the generic loop.
 const _HPPackedQ{T} = LinearAlgebra.QRPackedQ{T,<:StridedMatrix{T}}
 
-function LinearAlgebra.lmul!(Q::_HPPackedQ{T}, B::StridedVecOrMat{T}) where {T<:_HPReal}
+function LinearAlgebra.lmul!(Q::_HPPackedQ{T}, B::StridedVecOrMat{T}) where {T<:Union{_HPReal,WideFloat}}
     _MATMUL[] === :generic && return invoke(LinearAlgebra.lmul!, Tuple{LinearAlgebra.QRPackedQ,AbstractVecOrMat}, Q, B)
     _qr_reflect!(B, Q.factors, Q.τ, false)
 end
 
-function LinearAlgebra.lmul!(aQ::LinearAlgebra.AdjointQ{T,<:_HPPackedQ{T}}, B::StridedVecOrMat{T}) where {T<:_HPReal}
+function LinearAlgebra.lmul!(aQ::LinearAlgebra.AdjointQ{T,<:_HPPackedQ{T}}, B::StridedVecOrMat{T}) where {T<:Union{_HPReal,WideFloat}}
     _MATMUL[] === :generic && return invoke(LinearAlgebra.lmul!,
                                             Tuple{LinearAlgebra.AdjointQ{<:Any,<:LinearAlgebra.QRPackedQ},AbstractVecOrMat}, aQ, B)
     _qr_reflect!(B, aQ.Q.factors, aQ.Q.τ, true)

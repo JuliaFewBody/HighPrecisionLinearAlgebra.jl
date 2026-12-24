@@ -101,7 +101,6 @@ end
 function _wide_mul_direct!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::AbstractMatrix{T}, sub::Bool; wc::Int=256, backend::Symbol=:auto, times=nothing) where {T<:WideFloat}
     backend === :auto && (backend = _auto_backend())
     wc > 0 && backend === :blas && _wide_gemm(C, _nbits(C)) || return false
-    _check_alias(C, A, B)
     _gemm_ozaki_wide!(C, A, B, sub, wc, times)
     true
 end

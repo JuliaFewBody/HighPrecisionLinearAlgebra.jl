@@ -77,6 +77,10 @@ end
 
 _triu_copy(T::AbstractMatrix{E}) where {E} = (n = size(T, 1); z = E === BigFloat ? BigFloat(0; precision=_prec(T)) : zero(E); [i <= j ? T[i, j] : z for i in 1:n, j in 1:n])
 
+"The sum of squares s is neither zero nor NaN, and it and α² are far from the limits of the exponents (WideFloat has none to care about)."
+_squares_ok(s, α) = 0x1p-900 < Float64(s) < 0x1p900 && abs(Float64(α)) < 0x1p450
+_squares_ok(s::WideFloat, α) = isfinite(s) && !iszero(s)
+
 """
 Householder reflector of x (LAPACK larfg): H x = β e₁ with H = I − τ v vᵀ, v₁ = 1. Overwrite x[1] with β and x[2:end] with v[2:end]; return τ.
 """
@@ -84,7 +88,7 @@ function _larfg!(x::AbstractVector{T}) where {T}
     n = length(x)
     n <= 1 && return zero(T)
     ss = _sumsq(x, 2:n); α = x[1]
-    if 0x1p-900 < Float64(ss) < 0x1p900 && abs(Float64(α)) < 0x1p450
+    if _squares_ok(ss, α)
         β = -copysign(sqrt(α * α + ss), α)
     else      # zero, NaN, or squares that overflowed (|x| > 2^511) or vanished (< 2^−511): sum them again scaled by a
               # power of 2, 2^−e, so no rounding is added (2026-12-12 review: NaN, or τ = 0 and no reflection)
@@ -217,7 +221,7 @@ function _geqr2_team!(A::AbstractMatrix{E}, Tm::AbstractMatrix{E}) where {E}
     function step1!(j)                                                # the reflector of column j
         s = ss[1]; for t in 2:nt; s += ss[t]; end
         α = @inbounds A[j, j]
-        if 0x1p-900 < Float64(s) < 0x1p900 && abs(Float64(α)) < 0x1p450
+        if _squares_ok(s, α)
             β = -copysign(sqrt(α * α + s), α)
             τs[j] = (β - α) / β; st[] = (inv(α - β), true)
             @inbounds A[j, j] = β
