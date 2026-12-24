@@ -1000,6 +1000,12 @@ end
     end
 end
 
+"L of the dgemm path without WideFloats digits, which rounds the panels as the IFMA path does."
+function own_digits(A)
+    HP._WIDE[] = false
+    try L = fresh(A); chol_lower_crt_left!(L; nb=64, ifma=false, sme=false); return tril!(L) finally HP._WIDE[] = true end
+end
+
 @testset "left-looking residue Cholesky (dgemm and IFMA)" begin
     setprecision(BigFloat, 320) do
         M = 300; X = BigFloat.(randn(M, M)) ./ M; S = X'X + I
@@ -1015,7 +1021,7 @@ end
             if has_ifma()
                 L3 = fresh(A); @test chol_lower_crt_left!(L3; nb=64, ifma=true); tril!(L3)
                 @test rel(L3) <= 4 * rel(Lr) + 1e-94
-                @test L3 == L2                                     # both paths: the same sums, rounded once
+                @test L3 == own_digits(A)                          # both paths: the same sums, rounded once
                 old = HP._IFMA_KMAX[]
                 try
                     HP._IFMA_KMAX[] = 100                          # reductions in the middle of the sums: exact, same result
@@ -1047,7 +1053,7 @@ end
         if has_ifma()
             L3 = fresh(A); @test chol_lower_crt_left!(L3; nb=64, ifma=true); tril!(L3)
             @test rel(L3) <= 4 * rel(Lr) + 1e-60
-            @test L3 == L2
+            @test L3 == own_digits(A)
         end
     end
     H2 = Float64x4.(randn(M, M)); H2 = H2 + H2'

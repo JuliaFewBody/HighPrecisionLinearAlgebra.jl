@@ -2,6 +2,7 @@
 # src/factor/cholesky_left_sme.jl): the same bits as the dgemm path (`sme=false`), which makes the same exact integer
 # sums with other primes. Without SME (other CPUs, HPLA_SME=0) only the fallback is checked.
 
+HighPrecisionLinearAlgebra._WIDE[] = false      # the dgemm path with its own rounding of the panels, which the SME path shares
 @testset "left-looking residue Cholesky: SME products (same bits as dgemm)" begin
     same(x::MultiFloat, y::MultiFloat) = x._limbs === y._limbs
     same(x::BigFloat, y::BigFloat) = isequal(x, y) && precision(x) == precision(y)
@@ -117,3 +118,4 @@
         end
     end
 end
+HighPrecisionLinearAlgebra._WIDE[] = true
