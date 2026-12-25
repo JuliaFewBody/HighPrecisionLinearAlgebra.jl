@@ -148,7 +148,7 @@ HP.has_ifma() && @testset "wide: triangular solves with IFMA, columns apart ($T)
         old = HP._WIDE_TRSM_NB[]
         try
             HP._WIDE_TRSM_NB[] = nb; HP._with_work(w -> fill!(w, NaN), 10^6)
-            X = copy(Y); @test HP._trsm_wide_ifma!(X, L, 1, m)
+            X = copy(Y); @test HP._ifma_call(HP._trsm_wide_ifma!, X, L, 1, m)
             kind === :graded && @test all(iszero, X[:, 3])
             setprecision(BigFloat, 1300) do
                 D = abs.(ex.(L) * ex.(X) - ex.(Y)); W = abs.(ex.(L)) * abs.(ex.(X)); @test all(D .<= 4 * ex(eps(T)) .* W)
@@ -156,7 +156,7 @@ HP.has_ifma() && @testset "wide: triangular solves with IFMA, columns apart ($T)
         finally
             HP._WIDE_TRSM_NB[] = old
         end
-        F = copy(L); F[5, 5] = 0; X = copy(Y); @test !HP._trsm_wide_ifma!(X, F, 1, m) && X == Y      # left to the other method
-        X[2, 1] = NaN; @test !HP._trsm_wide_ifma!(X, L, 1, m)
+        F = copy(L); F[5, 5] = 0; X = copy(Y); @test !HP._ifma_call(HP._trsm_wide_ifma!, X, F, 1, m) && X == Y      # left to the other method
+        X[2, 1] = NaN; @test !HP._ifma_call(HP._trsm_wide_ifma!, X, L, 1, m)
     end
 end

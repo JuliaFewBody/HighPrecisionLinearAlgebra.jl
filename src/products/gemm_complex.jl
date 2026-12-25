@@ -76,7 +76,7 @@ function _cx_gemm!(C::Matrix{T}, A::Matrix{T}, B::Matrix{T}, sub::Bool) where {T
             end
         end
     elseif _2m_ok(T, _nbits(C)) && _allfinite(A) && _allfinite(B)
-        _bf_inside(() -> _gemm_2m!(C, A, B, sub))
+        _bf_inside(() -> _auto_backend() === :ifma ? _ifma_call(_gemm_2m_ifma!, C, A, B, sub) : _gemm_2m!(C, A, B, sub))
     else
         B2 = _cx_setall!((k, j) -> (@inbounds k <= K ? B[k, j] : j <= N ? -B[k-K, N+j] : B[k-K, j-N]), Matrix{T}(undef, 2K, 2N))
         _bf_inside(() -> _gemm!(C, A, B2; sub))

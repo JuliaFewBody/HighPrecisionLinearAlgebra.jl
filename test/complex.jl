@@ -74,9 +74,19 @@ end
         for (m, K, n) in ((1, 1, 1), (13, 5, 7), (24, 40, 17), (9, 70, 135)), sub in (false, true)
             A = crnd(m, K); B = crnd(K, n); C = crnd(m, n); P = HP._gemm_2m!(parts(C), parts(A), parts(B), sub)
             @test good(complex.(P[:, 1:n], P[:, n+1:end]), C, A, B, sub ? -1 : 1, 8 * sqrt(K) + 8)
+            HP.has_ifma() && for km in (60, 4096)                  # a small limit: the sums are reduced on the way
+                old = HP._IFMA_KMAX[]
+                try
+                    HP._IFMA_KMAX[] = km; HP._with_work(w -> fill!(w, NaN), 10^6); P = HP._ifma_call(HP._gemm_2m_ifma!, parts(C), parts(A), parts(B), sub)
+                finally
+                    HP._IFMA_KMAX[] = old
+                end
+                @test good(complex.(P[:, 1:n], P[:, n+1:end]), C, A, B, sub ? -1 : 1, 8 * sqrt(K) + 8)
+            end
         end
         A = fill(complex(prevfloat(one(T)), -prevfloat(one(T))), 9, 64); B = fill(complex(-prevfloat(one(T)), prevfloat(one(T))), 64, 9); C = zero(A[:, 1:9])
         P = HP._gemm_2m!(parts(C), parts(A), parts(B), false); @test good(complex.(P[:, 1:9], P[:, 10:end]), C, A, B, 1, 8)
+        HP.has_ifma() && (P = HP._ifma_call(HP._gemm_2m_ifma!, parts(C), parts(A), parts(B), false); @test good(complex.(P[:, 1:9], P[:, 10:end]), C, A, B, 1, 8))
         if T <: HP.WideFloat
             fixed(C, A, B) = (L = HP._lanes(C); ok = HP._lv_gemm_fixed!(L, HP._lanes(A), HP._lanes(B), 1:cld(size(C, 1), 8), 1:size(A, 2), 1:size(C, 2)); (ok, HP._unlanes!(copy(C), L)))
             ok, X = fixed(C, A, B); @test ok && good(X, C, A, B, -1, 4)
@@ -102,5 +112,21 @@ end
             @test isapprox(HP._unlanes!(copy(C), L), C - Y * B; rtol=1e-30)
         end
         n = 130; A = crnd(n, n); F = lu(A); R = up(A[F.p, :]); @test Float64(maximum(abs.(up(F.L) * up(F.U) - R)) / maximum(abs.(R))) <= 500 * Float64(big(2.0)^-min(p, 1000))
+    end
+end
+
+@testset "complex LU: teams of tasks ($T)" for T in (Float64x2, Float64x4, HP.WideFloat{6}, HP.WideFloat{11})
+    p = precision(T); setprecision(BigFloat, 2p + 200) do
+        Random.seed!(9); up(X) = Complex{BigFloat}.(X); rnd(m, n) = T.(sum(BigFloat.(randn(m, n)) .* big(2.0)^(-50k) for k in 0:(p ÷ 50))); crnd(m, n) = complex.(rnd(m, n), rnd(m, n))
+        for (m, cs) in ((61, 1:8), (64, 9:16), (100, 17:21), (20, 17:24), (9, 9:9))          # a panel by one task and by several: the same bits
+            A = crnd(m, last(cs)); m == 61 && (A[:, 3] .= 0); m == 100 && (A[40, 18] = A[90, 18] = 9)
+            r = map((1, 2, 3, 5)) do nt; L = HP._lanes(A); ip = collect(1:last(cs)); info = HP._l_panel!(L, cs, ip, nt); (HP._unlanes!(copy(A), L), ip, info); end
+            @test all(x -> x[1] == r[1][1] && x[2:3] == r[1][2:3], r); @test r[1][3] == (m == 61 ? 3 : 0)
+        end
+        n = 72; A = crnd(n, n); B = crnd(n, 37); L = HP._lanes(A); u = Float64(big(2.0)^-p)
+        for (f, M) in ((HP._l_lower!, tril(up(A), -1) + I), (HP._l_upper!, triu(up(A)) + 9I)), par in (false, true)     # columns apart or not
+            f === HP._l_upper! && (L = HP._lanes(A + 9I)); X = HP._lanes(B); f(X, L, 1:n, 1:37, par); Y = up(HP._unlanes!(copy(B), X))
+            @test all(abs.(M * Y - up(B)) .<= 100n * u * (abs.(M) * abs.(Y)))
+        end
     end
 end

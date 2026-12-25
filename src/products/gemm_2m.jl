@@ -55,8 +55,8 @@ function _2m_join!(G, H, M::Int, n::Int, c::_Crt2M)
     end
 end
 
-"Whether `_gemm_2m!` can take the product (AVX-512 without IFMA, or another CPU on the dgemm path)."
-_2m_ok(::Type{T}, bits::Int) where {T} = _CX_2M[] && _auto_backend() === :blas && T <: _WideElem && _WIDE_GEMM[] && _wide_size(bits) !== nothing
+"Whether `_gemm_2m!` or `_gemm_2m_ifma!` can take the product (not with SME)."
+_2m_ok(::Type{T}, bits::Int) where {T} = _CX_2M[] && _auto_backend() in (:blas, :ifma) && T <: _WideElem && _WIDE_GEMM[] && _wide_size(bits) !== nothing
 const _CX_2M = Ref(true)
 
 "C = [Re, Im] (M × 2N) ± the complex product of A = [Re, Im] (M × 2K) and B = [Re, Im] (K × 2N)."

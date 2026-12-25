@@ -384,7 +384,7 @@ function _gemm_ozaki_ifma!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::Abstra
 end
 
 "Products of prime m for the row tiles `ch` and all packs of 6 columns, over K in blocks of kc, reducing every km terms."
-function _ifma_gemm_chunk!(Gl, Gh, AT, Bpm, m, ch, K, nct, kc, km, cp)
+function _ifma_gemm_chunk!(Gl, Gh, AT, Bpm, m, ch, K, nct, kc, km, cp, k1::Int=0)     # the columns k1+1:k1+K of A
     ldg = size(Gl, 1); w = size(Gl, 2)
     GC.@preserve Gl Gh Bpm begin
         pG0 = 8 * (m - 1) * ldg * w; cnt = 0
@@ -397,7 +397,7 @@ function _ifma_gemm_chunk!(Gl, Gh, AT, Bpm, m, ch, K, nct, kc, km, cp)
             for t in ch
                 L = AT[t]
                 GC.@preserve L begin
-                    pA0 = pointer(L) + 8 * ((m - 1) * 16K + 16k0)
+                    pA0 = pointer(L) + 128 * ((m - 1) * size(L, 2) + k1 + k0)
                     for jt in 1:nct
                         off = 8 * (16(t - 1) + 6(jt - 1) * ldg)
                         _ifma_k16x6!(pointer(Gl) + pG0 + off, pointer(Gh) + pG0 + off, ldg, pA0,

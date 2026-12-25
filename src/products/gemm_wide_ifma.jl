@@ -69,12 +69,12 @@ function _gemm_wide_ifma!(C, A, B, sub::Bool, wc::Int, times, ::Val{D}) where {D
     end
     C
 end
-"Pack jt (six columns) of the residues in the tiles BT; zeros in columns after nc."
-function _wide_ifma_pack!(P, BT, m::Int, jt::Int, nc::Int, K::Int)
+"Pack jt (six columns) of the residues k1+1:k1+K in the tiles BT; zeros in columns after nc."
+function _wide_ifma_pack!(P, BT, m::Int, jt::Int, nc::Int, K::Int, k1::Int=0)
     o = 6K * (jt - 1)
     @inbounds for jj in 1:6
         c = 6(jt - 1) + jj; L = BT[(c - 1) >> 4 + 1]; r = (c - 1) & 15 + 1
-        if c <= nc; @simd ivdep for k in 1:K; P[o+jj+6(k-1)] = L[r, k, m]; end
+        if c <= nc; @simd ivdep for k in 1:K; P[o+jj+6(k-1)] = L[r, k1+k, m]; end
         else; for k in 1:K; P[o+jj+6(k-1)] = 0; end; end
     end
 end

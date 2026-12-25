@@ -166,14 +166,14 @@ struct _IfmaParams
     w2::Matrix{UInt64}         # w2[m, s+1] = 2^s·2^52 mod p (s = 0..B+52; MultiFloat inputs)
 end
 
-function _IfmaParams(bits::Int, K::Int; lo::Int=bits)      # lo: as in `_CrtParams` (one factor with fewer bits)
+function _IfmaParams(bits::Int, K::Int; lo::Int=bits, i::Bool=false)      # lo: as in `_CrtParams` (one factor with fewer bits); i: primes ≡ 1 mod 4
     lk = ceil(Int, log2(max(K, 2)))
     B = bits + lk + 8
     need = B + min(lo, bits) + lk + 8 + lk + 3
-    ps = UInt64[]; lg = 0.0; c = (UInt64(1) << 52) - 1
+    ps = UInt64[]; lg = 0.0; c = (UInt64(1) << 52) - (i ? 3 : 1)
     while lg < need
         _isprime64(c) && (push!(ps, c); lg += log2(Float64(c)))
-        c -= 2
+        c -= i ? 4 : 2
     end
     P = prod(BigInt, ps); nm = length(ps)
     nin = cld(B, _CRT_PIECE)

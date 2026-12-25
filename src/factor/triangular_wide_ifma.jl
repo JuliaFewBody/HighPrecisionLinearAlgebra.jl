@@ -9,7 +9,7 @@ const _WIDE_TRSM_NB = Ref(48)         # rows of a block, a multiple of 16
 const _WIDE_TRSM_W = Ref(48)          # columns of a task, a multiple of 24
 const _WIDE_TRSM_MAX = 4096           # rows at a time: the residues of L take 8nm bytes for every element
 const _WIDE_TRSM_ROOM = 12            # bits; the D digits have at least 51 more than the numbers
-_wide_ifma_trsm(Y, L, n::Int) = _WIDE_TRSM[] && _auto_backend() === :ifma && 128 <= n <= _WIDE_TRSM_MAX && size(Y, 2) >= 24 && _wide_size(_nbits(Y)) !== nothing
+_wide_ifma_trsm(Y, L, n::Int) = _WIDE_TRSM[] && _auto_backend() === :ifma && 128 <= n <= _WIDE_TRSM_MAX && size(Y, 2) >= max(24, n ÷ 45) && _wide_size(_nbits(Y)) !== nothing
 
 "Y[r, :] ← L[r, r]⁻¹Y[r, :], r = k1:k2; false if not done, with Y unchanged."
 _trsm_wide_ifma!(Y::AbstractMatrix{WideFloat{D}}, L, k1::Int, k2::Int) where {D} = _trsm_wide_ifma!(view(Y, k1:k2, :), view(L, k1:k2, k1:k2), Val(_WIDE_SIZES[_wide_size(_nbits(Y))]))

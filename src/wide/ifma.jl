@@ -13,8 +13,9 @@ struct _WideIfma{D}
     w::Matrix{UInt64}           # w[k, m]: 2^{52(k - 1)}·2^52 mod p, the weight of digit k (lowest first)
     bias::Vector{UInt64}        # the number with all digits 2^51, mod p
 end
-function _WideIfma{D}(K::Int) where {D}
-    lk = ceil(Int, log2(nextpow(2, max(K, 2)))); cp = _ifma_params(52D - lk - 8, K); B = 52D
+_wide_ifma_bits(D::Int, K::Int) = 52D - 8 - ceil(Int, log2(nextpow(2, max(K, 2))))
+function _WideIfma{D}(K::Int, cp::_IfmaParams=_ifma_params(_wide_ifma_bits(D, K), K)) where {D}
+    B = 52D
     cp.B == B || throw(ArgumentError("scale 2^$(cp.B) in place of 2^$B"))
     P = prod(BigInt, cp.p); digit(x, k) = UInt64(((x << (52k)) >> 2B) & (k == 0 ? typemax(UInt64) : _M52))
     C = [digit(P ÷ p, k) for k in 0:D+2, p in cp.p]

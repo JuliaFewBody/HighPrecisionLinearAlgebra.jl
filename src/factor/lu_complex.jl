@@ -114,9 +114,9 @@ function _unlanes!(A::AbstractMatrix{Complex{T}}, L::_Lanes{T}) where {T}
 end
 
 "C[bs, j] −= A[bs, ks] B[ks, j] for j ∈ js (bs: blocks of 8 rows)."
-function _lv_gemm!(C::_Lanes{T}, A::_Lanes{T}, B::_Lanes{T}, bs, ks, js) where {T}
+function _lv_gemm!(C::_Lanes{T}, A::_Lanes{T}, B::_Lanes{T}, bs, ks, js, par::Bool=true) where {T}
     (isempty(bs) || isempty(ks) || isempty(js)) && return nothing
-    T <: WideFloat && length(ks) >= _LV_FIXED_MIN[] && _lv_gemm_fixed!(C, A, B, bs, ks, js) && return nothing
+    T <: WideFloat && length(ks) >= _LV_FIXED_MIN[] && _lv_gemm_fixed!(C, A, B, bs, ks, js, par) && return nothing
     f(cols) = @inbounds for j in cols, k0 in first(ks):8:last(ks)
         k1 = min(k0 + 7, last(ks))
         for b in bs
@@ -125,7 +125,7 @@ function _lv_gemm!(C::_Lanes{T}, A::_Lanes{T}, B::_Lanes{T}, bs, ks, js) where {
             _vset!(C, x, b, j)
         end
     end
-    Threads.nthreads() == 1 || 8 * length(bs) * length(ks) * length(js) < _CLU_PAR ? f(js) : _foreach_chunk(f, js)
+    !par || Threads.nthreads() == 1 || 8 * length(bs) * length(ks) * length(js) < _CLU_PAR ? f(js) : _foreach_chunk(f, js)
     nothing
 end
 const _LV_FIXED_MIN = Ref(4)
@@ -143,7 +143,7 @@ k of A inversely. The error is a rounding error of the largest product of a row 
 element is not finite or has a huge exponent, or if the real and imaginary parts of a row of A or a column of B differ by more than
 `_LV_APART` bits: the small part would lose digits.
 """
-function _lv_gemm_fixed!(C::_Lanes{T}, A::_Lanes{T}, B::_Lanes{T}, bs, ks, js) where {D,T<:WideFloat{D}}
+function _lv_gemm_fixed!(C::_Lanes{T}, A::_Lanes{T}, B::_Lanes{T}, bs, ks, js, par::Bool=true) where {D,T<:WideFloat{D}}
     (first(ks) - 1) & 7 == 0 || return false
     K = length(ks); nb = length(bs); nj = length(js); k0 = first(ks) - 1; kb = k0 >> 3; nk = cld(K, 8); lim = 1 << 23; none = -(1 << 40)
     rB = fill(none, 8nk); eB = fill(none, nj); eA = fill(none, 8nb); apart = false; hi = none; lo = -none
@@ -203,7 +203,7 @@ function _lv_gemm_fixed!(C::_Lanes{T}, A::_Lanes{T}, B::_Lanes{T}, bs, ks, js) w
         end
         # the digits of A, then the products
         ga(r) = @inbounds for b in r, k in 1:K; put!(pA(b, k), _vget(A, bs[b], k0 + k), vload(_WI, eA, 8b - 7) - rB[k]); end
-        if Threads.nthreads() == 1 || 8nb * K * nj < _CLU_PAR
+        if !par || Threads.nthreads() == 1 || 8nb * K * nj < _CLU_PAR
             ga(1:nb); f(1:nb*cld(nj, 8))
         else
             _foreach_chunk(ga, 1:nb); _foreach_chunk(f, 1:nb*cld(nj, 8))
@@ -218,8 +218,8 @@ _lblocks(r) = isempty(r) ? (1:0) : ((first(r) - 1) >> 3 + 1:(last(r) - 1) >> 3 +
 """
 C[rs, js] −= A[rs, ks] B[ks, js]: eight rows at a time, or for large blocks as real Ozaki products (`_cx_gemm!`).
 """
-function _l_gemm!(C::_Lanes{T}, A::_Lanes{T}, B::_Lanes{T}, rs, ks, js) where {T<:_LReal}
-    _clu_ozaki(T, length(rs), length(js), length(ks)) || return _lv_gemm!(C, A, B, _lblocks(rs), ks, js)
+function _l_gemm!(C::_Lanes{T}, A::_Lanes{T}, B::_Lanes{T}, rs, ks, js, par::Bool=true) where {T<:_LReal}
+    par && _clu_ozaki(T, length(rs), length(js), length(ks)) || return _lv_gemm!(C, A, B, _lblocks(rs), ks, js, par)
     _lunparts!(C, _cx_gemm!(_lparts(C, rs, js), _lparts(A, rs, ks), _lparts(B, ks, js), true), rs, js)
     nothing
 end
@@ -230,9 +230,16 @@ _clu_ozaki(::Type{T}, m, n, k) where {T} = min(m, n, k) >= 8 &&
 _clu_ozaki_from(::Type{MultiFloat{Float64,N}}) where {N} = N == 2 ? 4.0e6 : N == 3 ? 9.0e4 : 2.7e4
 _clu_ozaki_from(::Type{WideFloat{D}}) where {D} = D <= 6 ? 2.0e5 : D <= 8 ? 1.0e5 : 4.0e4
 
+# Triangular solves with up to `_CLU_SOLVE` rows: `_CLU_COLS` columns of B at a time, each group by one task from the first row to the last
+const _CLU_SOLVE = 64
+const _CLU_COLS = 16
+_l_columns(js, n::Int) = Threads.nthreads() > 1 && length(js) > _CLU_COLS && 4n^2 * length(js) >= _CLU_PAR
+_l_columns(js, c::Int, ::Int) = js[_CLU_COLS*(c-1)+1:min(_CLU_COLS * c, length(js))]
+
 "B[rs, js] ← L⁻¹ B[rs, js], L the unit lower triangle of A[rs, rs]; the length of rs is a multiple of 8 or rs ends the matrix."
-function _l_lower!(B::_Lanes{T}, A::_Lanes{T}, rs, js) where {T<:_LReal}
+function _l_lower!(B::_Lanes{T}, A::_Lanes{T}, rs, js, par::Bool=true) where {T<:_LReal}
     n = length(rs)
+    par && 8 < n <= _CLU_SOLVE && _l_columns(js, n) && return _foreach_chunk(q -> foreach(c -> _l_lower!(B, A, rs, _l_columns(js, c, n), false), q), 1:cld(length(js), _CLU_COLS))
     if n <= 8
         b = (first(rs) - 1) >> 3 + 1
         f(cols) = @inbounds for j in cols
@@ -243,16 +250,17 @@ function _l_lower!(B::_Lanes{T}, A::_Lanes{T}, rs, js) where {T<:_LReal}
             end
             _vset!(B, x, b, j)
         end
-        Threads.nthreads() == 1 || 64 * length(js) < _CLU_PAR ? f(js) : _foreach_chunk(f, js)
+        !par || Threads.nthreads() == 1 || 64 * length(js) < _CLU_PAR ? f(js) : _foreach_chunk(f, js)
         return nothing
     end
     h = 8 * cld(n, 16); r1 = rs[1:h]; r2 = rs[h+1:end]
-    _l_lower!(B, A, r1, js); _l_gemm!(B, A, B, r2, r1, js); _l_lower!(B, A, r2, js)
+    _l_lower!(B, A, r1, js, par); _l_gemm!(B, A, B, r2, r1, js, par); _l_lower!(B, A, r2, js, par)
 end
 
 "B[rs, js] ← U⁻¹ B[rs, js], U the upper triangle of A[rs, rs]."
-function _l_upper!(B::_Lanes{T}, A::_Lanes{T}, rs, js) where {T<:_LReal}
+function _l_upper!(B::_Lanes{T}, A::_Lanes{T}, rs, js, par::Bool=true) where {T<:_LReal}
     n = length(rs)
+    par && 8 < n <= _CLU_SOLVE && _l_columns(js, n) && return _foreach_chunk(q -> foreach(c -> _l_upper!(B, A, rs, _l_columns(js, c, n), false), q), 1:cld(length(js), _CLU_COLS))
     if n <= 8
         b = (first(rs) - 1) >> 3 + 1
         f(cols) = @inbounds for j in cols, k in n:-1:1
@@ -261,11 +269,11 @@ function _l_upper!(B::_Lanes{T}, A::_Lanes{T}, rs, js) where {T<:_LReal}
             x = _vget(B, b, j)
             _vset!(B, _vpick(_V8I < k, _vsub(x, _vmul(_vget(A, b, rs[k]), _vsame(y))), x), b, j)
         end
-        Threads.nthreads() == 1 || 64 * length(js) < _CLU_PAR ? f(js) : _foreach_chunk(f, js)
+        !par || Threads.nthreads() == 1 || 64 * length(js) < _CLU_PAR ? f(js) : _foreach_chunk(f, js)
         return nothing
     end
     h = 8 * cld(n, 16); r1 = rs[1:h]; r2 = rs[h+1:end]
-    _l_upper!(B, A, r2, js); _l_gemm!(B, A, B, r1, r2, js); _l_upper!(B, A, r1, js)
+    _l_upper!(B, A, r2, js, par); _l_gemm!(B, A, B, r1, r2, js, par); _l_upper!(B, A, r1, js, par)
 end
 
 "a / b, with b scaled by a power of 2 so that |b|² neither overflows nor underflows."
@@ -284,35 +292,77 @@ function _l_swap!(A::_Lanes{T}, i::Int, p::Int, js) where {T<:_LReal}
     @inbounds for j in js; x = _lget(A, i, j); _lset!(A, _lget(A, p, j), i, j); _lset!(A, x, p, j); end
 end
 
+"The exchanges i <-> ipiv[i], i in cs, in the columns js."
+function _l_swaps!(A::_Lanes, cs, ipiv::Vector{Int}, js)
+    f(c) = for j in c, i in cs; i <= A.m && _l_swap!(A, i, ipiv[i], j:j); end
+    Threads.nthreads() == 1 || length(cs) * length(js) < _CLU_PAR ÷ 4 ? f(js) : _foreach_chunk(f, js)
+    nothing
+end
+
 "|Re| + |Im| of an element, as LAPACK's izamax compares them (MultiFloat: of the leading limbs)."
 Base.@propagate_inbounds _lsize(A::_Lanes{T}, i, j) where {N,T<:MultiFloat{Float64,N}} =
     (r = (i - 1) & 7 + 1; b = (i - 1) >> 3 + 1; abs(A.P[r, 1, b, j]) + abs(A.P[r, N+1, b, j]))
 Base.@propagate_inbounds _lsize(A::_Lanes{T}, i, j) where {T<:WideFloat} = (z = _lget(A, i, j); abs(real(z)) + abs(imag(z)))
 
-"Partial pivoting on |Re| + |Im| in the columns cs (≤ 8, first at a multiple of 8, plus 1)."
-function _l_panel!(A::_Lanes{T}, cs, ipiv::Vector{Int}) where {T<:_LReal}
-    m = A.m; info = 0; nb = _lblockcount(A)
-    @inbounds for (q, j) in enumerate(cs)
-        j > m && break
-        p = j; best = _lsize(A, j, j)
-        for i in j+1:m; v = _lsize(A, i, j); v > best && (best = v; p = i); end
+"""
+Partial pivoting on |Re| + |Im| in the columns cs (≤ 8, first at a multiple of 8, plus 1). With enough rows a team of tasks splits them and meets
+once per column; the last task to arrive exchanges the rows. The operations are the same.
+"""
+function _l_panel!(A::_Lanes{T}, cs, ipiv::Vector{Int}, nt::Int=clamp((_lblockcount(A) - (first(cs) - 1) >> 3) ÷ _clu_team(T), 1, Threads.nthreads())) where {T<:_LReal}
+    first(cs) > A.m && return 0
+    bs = (first(cs) - 1) >> 3 + 1:_lblockcount(A); cs = first(cs):min(last(cs), A.m)
+    parts = collect(Iterators.partition(bs, cld(length(bs), nt))); nt = length(parts)
+    z = @inbounds _lsize(A, first(cs), first(cs)); big = fill(z, nt); at = zeros(Int, nt)
+    d = Ref(zero(Complex{T})); u = Vector{Complex{T}}(undef, length(cs)); info = Ref(0)
+    function pivot!(q)                                               # the largest element of column q and the exchange
+        q > length(cs) && return nothing
+        j = cs[q]; p = at[1]; best = big[1]
+        for t in 2:nt; at[t] > 0 && big[t] > best && (best = big[t]; p = at[t]); end
         ipiv[j] = p; _l_swap!(A, j, p, cs)
-        d = _lget(A, j, j)
-        iszero(d) && (info == 0 && (info = j); continue)
-        d = _vsame(_cdiv(one(d), d)); b0 = (j - 1) >> 3 + 1; keep = _V8I > (j - 1) & 7 + 1
-        for b in b0:nb
-            x = _vget(A, b, j); y = _vmul(x, d)
-            b == b0 && (y = _vpick(keep, y, x)); _vset!(A, y, b, j)
-        end
-        for c in j+1:last(cs)
-            u = _vsame(_lget(A, j, c))
-            for b in b0:nb
-                x = _vget(A, b, c); y = _vsub(x, _vmul(_vget(A, b, j), u))
-                b == b0 && (y = _vpick(keep, y, x)); _vset!(A, y, b, c)
-            end
+        x = @inbounds _lget(A, j, j); d[] = iszero(x) ? x : _cdiv(one(x), x)
+        iszero(x) && info[] == 0 && (info[] = j)
+        for c in q+1:length(cs); u[c] = @inbounds _lget(A, j, cs[c]); end
+        nothing
+    end
+    function work(t, bar)
+        for q in 1:length(cs)+1
+            q > 1 && !iszero(d[]) && _l_panel_step!(A, parts[t], cs, q - 1, d[], u)
+            q <= length(cs) && ((at[t], big[t]) = _l_panel_max(A, parts[t], cs[q], t == 1, z))
+            bar === nothing ? pivot!(q) : _lu_bwait(() -> pivot!(q), bar)
         end
     end
-    info
+    if nt == 1
+        work(1, nothing)
+    else
+        bar = _Barrier(nt)
+        @sync for t in 1:nt; Threads.@spawn work(t, bar); end
+    end
+    info[]
+end
+_clu_team(::Type{MultiFloat{Float64,N}}) where {N} = N == 2 ? 64 : N == 3 ? 32 : 16     # blocks of eight rows for a task
+_clu_team(::Type{<:WideFloat}) = 6
+
+"Position and size of the largest element of column j in the blocks bs, from row j on; the first part starts with row j."
+function _l_panel_max(A::_Lanes, bs, j::Int, first_::Bool, z)
+    i1 = max(j, 8 * (first(bs) - 1) + 1); i2 = min(A.m, 8last(bs)); p = 0; best = -one(z)
+    first_ && (p = j; best = @inbounds _lsize(A, j, j))
+    @inbounds for i in i1:i2; v = _lsize(A, i, j); v > best && (best = v; p = i); end
+    p, best
+end
+"Column q of L in the blocks bs, and its products with row q of U subtracted from the columns after it."
+function _l_panel_step!(A::_Lanes, bs, cs, q::Int, d0, u)
+    j = cs[q]; d = _vsame(d0); b0 = (j - 1) >> 3 + 1; keep = _V8I > (j - 1) & 7 + 1
+    @inbounds for b in bs
+        x = _vget(A, b, j); y = _vmul(x, d)
+        b == b0 && (y = _vpick(keep, y, x)); _vset!(A, y, b, j)
+    end
+    @inbounds for c in q+1:length(cs)
+        v = _vsame(u[c])
+        for b in bs
+            x = _vget(A, b, cs[c]); y = _vsub(x, _vmul(_vget(A, b, j), v))
+            b == b0 && (y = _vpick(keep, y, x)); _vset!(A, y, b, cs[c])
+        end
+    end
 end
 
 function _l_lu!(A::_Lanes{T}, cs, ipiv::Vector{Int}) where {T<:_LReal}
@@ -320,12 +370,12 @@ function _l_lu!(A::_Lanes{T}, cs, ipiv::Vector{Int}) where {T<:_LReal}
     n <= 8 && return _l_panel!(A, cs, ipiv)
     h = 8 * cld(n, 16); c1 = cs[1:h]; c2 = cs[h+1:end]
     info = _l_lu!(A, c1, ipiv)
-    for i in c1; i <= A.m && _l_swap!(A, i, ipiv[i], c2); end
+    _l_swaps!(A, c1, ipiv, c2)
     _l_lower!(A, A, c1, c2)
     last(c1) < A.m || return info
     _l_gemm!(A, A, A, last(c1)+1:A.m, c1, c2)
     info2 = _l_lu!(A, c2, ipiv)
-    for i in c2; i <= A.m && _l_swap!(A, i, ipiv[i], c1); end
+    _l_swaps!(A, c2, ipiv, c1)
     info != 0 ? info : info2
 end
 
@@ -334,7 +384,7 @@ function lu_ozaki!(A::AbstractMatrix{Complex{T}}; kw...) where {T<:_LReal}
     k == 0 && return ipiv, 0
     L = _lanes(A); info = _l_lu!(L, 1:k, ipiv)
     if n > k
-        for i in 1:k; _l_swap!(L, i, ipiv[i], k+1:n); end
+        _l_swaps!(L, 1:k, ipiv, k+1:n)
         _l_lower!(L, L, 1:k, k+1:n)
     end
     _unlanes!(A, L)
@@ -349,7 +399,7 @@ function lu_solve!(B::AbstractVecOrMat{Complex{T}}, LU::AbstractMatrix{Complex{T
     (n == 0 || isempty(B)) && return B
     Bm = B isa AbstractVector ? reshape(B, :, 1) : B
     L = _lanes(LU); X = _lanes(Bm); js = 1:size(Bm, 2)
-    for i in 1:n; _l_swap!(X, i, ipiv[i], js); end
+    _l_swaps!(X, 1:n, ipiv, js)
     _l_lower!(X, L, 1:n, js); _l_upper!(X, L, 1:n, js)
     _unlanes!(Bm, X)
     B
