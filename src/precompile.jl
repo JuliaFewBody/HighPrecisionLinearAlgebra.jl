@@ -29,6 +29,8 @@ function _precompile_workload()
 end
 
 if ccall(:jl_generating_output, Cint, ()) == 1
+    # Julia writes the native code with many threads, each of which holds a copy of all of it: 57 GB with 32 CPUs, 7 GB with 4 threads
+    haskey(ENV, "JULIA_IMAGE_THREADS") || (ENV["JULIA_IMAGE_THREADS"] = string(clamp(Sys.CPU_THREADS ÷ 2, 1, 4)))
     try
         _precompile_workload()
     catch err                                  # a failing path is only left uncompiled; loading must not fail

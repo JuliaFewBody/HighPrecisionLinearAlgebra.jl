@@ -199,7 +199,34 @@ end
 end
 
 @testset "no boxed variables in the inner loops" begin                 # a variable assigned twice and used in a closure: slow, more so with more threads
-    for f in (HP._geqr2_wide!, HP._geqr2_team!, HP._lu_wide_factor!, HP._l_panel!, HP._gemm_wide_slabs!, HP._gemm_wide_inner!, HP._gemm_2m_ifma!, HP._trsm_wide_ifma!, HP._gemm_wide_ifma!), m in methods(f)
+    for f in (HP._geqr2_wide!, HP._geqr2_team!, HP._lu_wide_factor!, HP._l_panel!, HP._lu_wide_urows!, HP._lu_wide_store!, HP._lu_wide_products!, HP._lu_ifma_chunk!, HP._gemm_wide_slabs!, HP._gemm_wide_inner!, HP._gemm_2m_ifma!, HP._trsm_wide_ifma!, HP._gemm_wide_ifma!), m in methods(f)
         @test !any(x -> occursin("Core.Box", string(x)), Base.uncompressed_ast(m).code)
+    end
+end
+
+@testset "wide: left-looking LU with dgemm and with IFMA ($T)" for T in (Wide256, WideFloat{9}, Wide512, Float64x4, BigFloat)
+    setprecision(BigFloat, 256) do
+        fresh_(X) = T === BigFloat ? map(x -> x + 0, X) : copy(X); u = big(Float64(eps(T))); old = HP._IFMA_KMAX[]
+        for (m, n) in ((97, 97), (130, 130), (201, 170)), km in (60, 4096)
+            A = T.(randn(m, n)) ./ T(3) .+ T.(randn(m, n)) .* T(2)^-70; m == 130 && (A = A .* [T(2)^(7j % 60) for j in 1:n]')
+            piv = map((false, true)) do ifma
+                F = fresh_(A); p = collect(1:n)
+                ok = try
+                    HP._WIDE_LU_IFMA[] = ifma; HP._IFMA_KMAX[] = km; HP._with_work(w -> fill!(w, NaN), 10^6); HP._lu_left_wide!(F, p)
+                finally
+                    HP._WIDE_LU_IFMA[] = true; HP._IFMA_KMAX[] = old
+                end
+                @test ok
+                setprecision(BigFloat, 1300) do
+                    f = BigFloat.(F); a = BigFloat.(A); L = tril(f, -1)[:, 1:n]; for i in 1:n; L[i, i] = 1; end
+                    for j in 1:n; p[j] == j || (a[[j, p[j]], :] = a[[p[j], j], :]); end
+                    @test all(maximum(abs, L * triu(f[1:n, :]) - a; dims=1) .<= 20u .* maximum(abs, a; dims=1))
+                end
+                p
+            end
+            @test piv[1] == piv[2]
+            Z = fresh_(A); Z[:, 40] = fresh_(Z[:, 3:3])[:, 1]; Z[:, 41] .= T(0); Y = fresh_(Z)                 # a zero pivot: A stays as it is
+            @test !HP._lu_left_wide!(Z, collect(1:n)) && Z == Y
+        end
     end
 end

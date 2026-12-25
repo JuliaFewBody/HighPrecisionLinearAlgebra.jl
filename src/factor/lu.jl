@@ -284,6 +284,7 @@ function _lu_left_sme! end
 # Left-looking path with dgemm products and the digits of WideFloats.jl: methods in lu_left_wide.jl.
 const _WIDE_LU = Ref(true)
 const _WIDE_LU_NB = Ref(64)          # panel width, a multiple of `_WIDE_LU_SW`
+const _WIDE_LU_IFMA = Ref(true)
 function _lu_left_wide! end
 function _wide_lu end
 
