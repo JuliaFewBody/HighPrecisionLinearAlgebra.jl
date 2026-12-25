@@ -212,6 +212,14 @@ end
             @test r0[1] == r1[1] && r0[2] == r1[2] && r0[3] == r1[3] && r0[5] == r1[5]
         end
     end
+    let U = Float64x4, M = 60                                       # nearly degenerate E₂: the shift moves up by itself, also with a lift
+        d = U[k == 1 ? 1 : k == 2 ? U(1) + U(1) / 1000 : U(k) for k in 1:M]
+        Q = U.(randn(M, M)) ./ M + I; H = Q' * (d .* Q); S = Q'Q; H = (H + H') / 2; S = (S + S') / 2
+        r = lowest_eig_si(H, S, U(0); maxit=400)
+        @test r[4] && r[3] < 80 && abs(r[1] - 1) < 1e-55 && r[5] < r[1]                       # plain iteration: > 10⁴ steps
+        q = lowest_eig_si(H, S, U(1) / 2; maxit=400, lift=(reshape(r[2], M, 1), U(10)))
+        @test q[4] && abs(q[1] - d[2]) < 1e-55
+    end
     setprecision(BigFloat, 320) do                                 # etol and prods
         M = 150
         X = BigFloat.(randn(M, M)) ./ M; S = SymPacked(X'X + I); H = BigFloat.(randn(M, M)) ./ 10; H = SymPacked(H + H')
