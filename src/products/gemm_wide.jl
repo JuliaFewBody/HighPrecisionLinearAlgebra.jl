@@ -68,9 +68,9 @@ function _gemm_ozaki_wide!(C, A, B, sub::Bool, wc::Int, times, ::Val{D}) where {
     # inputs with few bits have raised scales (offA, offB) and Z is that much smaller: the columns start at its leading digits
     head = 2 + ndigits(K; base=2) - offA - offB; w = _wide_crt(Val(D), cp, 1, head)
     wc = min(8cld(wc, 8), 8cld(N, 8)); Mp = 8cld(M, 8); bufs = [zeros(8 * (nm * 16 + D + 3)) for _ in 1:nt]
-    FA = _calloc_array(Float64, K, Mp, nm); FB = _calloc_array(Float64, K, wc, nm); G = _calloc_array(Float64, Mp, wc, nm)
     eA = zeros(Int, M); eB = zeros(Int, wc)
-    try
+    _with_work(_work_size(K, Mp, nm) + _work_size(K, wc, nm) + _work_size(Mp, wc, nm)) do work
+        o = Ref(0); FA = _take!(work, o, Float64, K, Mp, nm); FB = _take!(work, o, Float64, K, wc, nm); G = _take!(work, o, Float64, Mp, wc, nm)
         _with_blas_threads(1) do
             _timed(times, :residues) do
                 GC.@preserve A _row_scales!(eA, (i, k) -> _el(A, i, k), 1:M, K, offA)
@@ -91,8 +91,6 @@ function _gemm_ozaki_wide!(C, A, B, sub::Bool, wc::Int, times, ::Val{D}) where {
                 _timed(times, :reconstruction) do; _wide_grecon!(C, G, eA, eB, j0, nc, sub, head, w, bufs, from); end
             end
         end
-    finally
-        _free_array!(FA); _free_array!(FB); _free_array!(G)
     end
     C
 end

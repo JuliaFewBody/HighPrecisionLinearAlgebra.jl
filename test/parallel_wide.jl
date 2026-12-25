@@ -38,6 +38,34 @@ end
     @test llt_solve!(copy(b), L; nb=12) ≈ llt_solve!(copy(b), L)
 end
 
+@testset "wide: triangular solves with many right sides ($T)" for T in (Wide256, Wide512)
+    prec = 2 * precision(T)
+    for (n, N) in ((40, 33), (128, 64), (129, 50), (150, 37), (300, 90)), graded in (false, true)
+        L = tril(T.(randn(n, n))) / T(2n) + I; Y = T.(randn(n, N)); s = ones(T, n)
+        graded && (s = [T(2)^rand(-200:200) for _ in 1:n]; L = s .* L; Y = s .* Y .* [T(2)^rand(-200:200) for _ in 1:N]')
+        X = setprecision(() -> LowerTriangular(BigFloat.(L)) \ BigFloat.(Y), BigFloat, prec)
+        for i in 1:n, j in i+1:n; L[i, j] = T(NaN); end                     # not read
+        for leaf in (0, 24)
+            Z = trsm_lower_ozaki!(copy(Y), L; leaf)
+            @test setprecision(() -> all(maximum(abs.(BigFloat.(Z[:, j]) - X[:, j])) <= n * eps(T) * maximum(abs.(X[:, j])) for j in 1:N), BigFloat, prec)
+        end
+        Z = copy(Y); Z[:, 3] .= 0; Z[n÷2, 5] = T(NaN); W = trsm_lower_ozaki!(copy(Z), L)
+        @test iszero(W[:, 3]) && all(isfinite, W[1:n÷2-1, 5]) && all(isnan, W[n÷2:n, 5]) && all(isfinite, W[:, [1:4; 6:N]])
+        V = trsm_lower_ozaki!(copy(Y), L); @test all(maximum(abs.(W[:, j] - V[:, j])) <= n * eps(T) * maximum(abs.(V[:, j])) for j in (1, 2, 20))
+    end
+end
+
+@testset "wide: products in memory that is used again ($T)" for T in (Wide512, Float64x4, BigFloat)
+    A = T.(randn(97, 33)); B = T.(randn(33, 90)); C = T.(randn(97, 90)); cx(X) = complex.(X, reverse(X; dims=1)); old = set_matmul!(:auto)
+    R = map((NaN, 1e300)) do x
+        HP._with_work(w -> fill!(w, x), 10^6); r = gemm_ozaki!(fresh(C), A, B; sub=true, backend=:blas)
+        HP._with_work(w -> fill!(w, x), 10^6); r, cx(A) * cx(B)
+    end
+    set_matmul!(old)
+    @test R[1] == R[2] && all(isfinite, R[1][1]) && maximum(abs.(R[1][1] - (C - A * B))) <= 1e3 * eps(T)
+    @test all(isfinite, R[1][2])
+end
+
 @testset "wide: solves do not depend on the number of threads" begin
     f = tempname() * ".jl"
     write(f, """

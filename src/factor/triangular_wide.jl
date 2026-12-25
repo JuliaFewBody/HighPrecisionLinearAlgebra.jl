@@ -154,3 +154,36 @@ function _wide_sweeps!(b::AbstractVector{WideFloat{D}}, L::_WideLower{D}, nb::In
     for g in 1:G, l in 1:rows(g); @inbounds b[8(g-1)+l] = WideFloat{D}(WideFloats.lane(X[g], l)); end
     true
 end
+
+# The diagonal blocks of `trsm_lower_ozaki!` for WideFloat matrices: eight right sides at a time, each number of the solution from one sum of
+# products (`_sub_products`).
+
+const _WIDE_LEAF = Ref(128)         # rows of a block
+
+"The rows k1:k2 of L⁻¹Y with the block L[k1:k2, k1:k2]."
+function _trsm_leaf_wide!(Y, L, k1::Int, k2::Int, ::Val{D}) where {D}
+    n = k2 - k1 + 1; N = size(Y, 2); G = cld(N, 8); zero_ = zero(WideFloat{D}).c
+    l8 = Matrix{_WCore8{D}}(undef, n, n)                            # l8[k, i]: L[i, k] in eight lanes; on the diagonal its inverse
+    @inbounds for i in 1:n
+        for k in 1:i-1; l8[k, i] = WideFloats.WideVec(L[k1-1+i, k1-1+k]).c; end
+        l8[i, i] = WideFloats.WideVec(inv(L[k1-1+i, k1-1+i])).c
+    end
+    nt = clamp(n * n * N ÷ 2_MIN_WORK, 1, min(Threads.nthreads(), G)); next = Threads.Atomic{Int}(1); chunk = max(1, G ÷ 8nt)
+    function work()
+        x = Vector{_WCore8{D}}(undef, n)
+        while (g0 = Threads.atomic_add!(next, chunk)) <= G
+            for g in g0:min(g0 + chunk - 1, G)
+                j0 = 8(g - 1); m = min(8, N - j0)
+                @inbounds for i in 1:n
+                    y = WideFloats.join_lanes(ntuple(l -> l <= m ? (@inbounds Y[k1-1+i, j0+l]).c : zero_, Val(8)))
+                    i > 1 && (y = _sub_products(y, x, k -> (@inline; @inbounds l8[k, i]), i - 1))
+                    y = x[i] = (WideFloats.WideVec{D}(y) * WideFloats.WideVec{D}(l8[i, i])).c
+                    for l in 1:m; Y[k1-1+i, j0+l] = WideFloat{D}(WideFloats.lane(y, l)); end
+                end
+            end
+            GC.safepoint()
+        end
+    end
+    nt == 1 ? work() : (@sync for _ in 1:nt; Threads.@spawn work(); end)
+    nothing
+end

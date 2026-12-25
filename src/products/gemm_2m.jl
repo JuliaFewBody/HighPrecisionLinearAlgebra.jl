@@ -65,9 +65,10 @@ function _gemm_2m!(C::Matrix, A::Matrix, B::Matrix, sub::Bool, ::Val{D}) where {
     M = size(C, 1); N = size(C, 2) ÷ 2; K = size(B, 1); nt = Threads.nthreads()
     c = _crt_2m(_nbits(C), K); nm = length(c.cp.p); head = 2 + ndigits(2K; base=2); w = _wide_crt(Val(D), c.cp, 1, head)
     wc = min(128, 8cld(N, 8)); Mp = 8cld(M, 8); bufs = [zeros(8 * (nm * 16 + D + 3)) for _ in 1:nt]
-    FA = _calloc_array(Float64, 2K, Mp, nm); FB = _calloc_array(Float64, 2K, wc, nm)
-    G = _calloc_array(Float64, Mp, wc, nm); H = _calloc_array(Float64, Mp, wc, nm); eA = zeros(Int, M); eB = zeros(Int, wc)
-    try
+    eA = zeros(Int, M); eB = zeros(Int, wc)
+    _with_work(_work_size(2K, Mp, nm) + _work_size(2K, wc, nm) + 2_work_size(Mp, wc, nm)) do work
+        o = Ref(0); FA = _take!(work, o, Float64, 2K, Mp, nm); FB = _take!(work, o, Float64, 2K, wc, nm)
+        G, H = (_take!(work, o, Float64, Mp, wc, nm) for _ in 1:2)
         _with_blas_threads(1) do
             GC.@preserve A _row_scales!(eA, (i, k) -> _el(A, i, k), 1:M, 2K, 0)
             _wide_gres!(FA, eA, _WideRows(A), M, 2K, w, bufs)
@@ -86,8 +87,6 @@ function _gemm_2m!(C::Matrix, A::Matrix, B::Matrix, sub::Bool, ::Val{D}) where {
                 _wide_grecon!(C, H, eA, eB, N + j0, nc, sub, head, w, bufs, nothing)
             end
         end
-    finally
-        foreach(_free_array!, (FA, FB, G, H))
     end
     C
 end

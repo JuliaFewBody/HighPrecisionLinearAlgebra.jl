@@ -175,8 +175,8 @@ end
 
 Y ← L⁻¹Y (L lower triangular, its upper triangle is not read). Recursive: with L = [L₁₁ 0; L₂₁ L₂₂] and Y = [Y₁; Y₂],
 Y₁ ← L₁₁⁻¹Y₁, Y₂ −= L₂₁Y₁ (a residue product, `gemm_ozaki!`), Y₂ ← L₂₂⁻¹Y₂. Blocks of at most `leaf` rows are solved
-in extended precision, the columns of Y in parallel (`leaf` ≤ 0: chosen by the element type and the number of columns
-of Y, `_trsm_leaf`, as for `trsm_lower_unit!`; measured 2026-12-12 11:02, results/m6_2026-12-12_trsm_leaf_rule.tsv).
+in extended precision, the columns of Y in parallel, for WideFloat eight at a time. `leaf` ≤ 0: 128 rows for WideFloat, else chosen by
+the element type and the number of columns of Y (`_trsm_leaf`, as for `trsm_lower_unit!`).
 Element types other than BigFloat, MultiFloat and WideFloat use `ltri_solve!`.
 """
 function trsm_lower_ozaki!(Y::AbstractMatrix{T}, L::AbstractMatrix{T}; leaf::Int=0) where {T}
@@ -184,25 +184,28 @@ function trsm_lower_ozaki!(Y::AbstractMatrix{T}, L::AbstractMatrix{T}; leaf::Int
     M = size(Y, 1)
     size(L) == (M, M) || throw(DimensionMismatch("L is $(size(L)), Y has $M rows"))
     T === BigFloat || T <: Union{MultiFloat,WideFloat} || return ltri_solve!(Y, L)
-    leaf <= 0 && (leaf = _trsm_leaf(T, size(Y, 2)))
+    leaf <= 0 && (leaf = T <: WideFloat ? _WIDE_LEAF[] : _trsm_leaf(T, size(Y, 2)))
     M == 0 || _trsm_rec!(Y, L, 1, M, leaf)
     Y
 end
 
 function _trsm_rec!(Y, L, k1, k2, leaf)
-    if k2 - k1 + 1 <= leaf
-        N = size(Y, 2)
-        if Threads.nthreads() == 1 || N == 1
-            for j in 1:N; _diag_block_solve!(Y, L, k1, k2, j); end
-        else
-            Threads.@threads for j in 1:N; _diag_block_solve!(Y, L, k1, k2, j); end
-        end
-        return nothing
-    end
-    m = (k1 + k2) ÷ 2
+    k2 - k1 + 1 <= leaf && return _trsm_block!(Y, L, k1, k2)
+    m = eltype(Y) <: WideFloat ? k1 - 1 + leaf * cld(cld(k2 - k1 + 1, leaf), 2) : (k1 + k2) ÷ 2      # (whole blocks)
     _trsm_rec!(Y, L, k1, m, leaf)
     _gemm!(view(Y, m+1:k2, :), view(L, m+1:k2, k1:m), view(Y, k1:m, :); sub=true)
     _trsm_rec!(Y, L, m + 1, k2, leaf)
+end
+
+"Y[k1:k2, :] ← L[k1:k2, k1:k2]⁻¹ Y[k1:k2, :]."
+_trsm_block!(Y::AbstractMatrix{WideFloat{D}}, L, k1, k2) where {D} = _trsm_leaf_wide!(Y, L, k1, k2, Val(D))
+function _trsm_block!(Y, L, k1, k2)
+    N = size(Y, 2)
+    if Threads.nthreads() == 1 || N == 1
+        for j in 1:N; _diag_block_solve!(Y, L, k1, k2, j); end
+    else
+        Threads.@threads for j in 1:N; _diag_block_solve!(Y, L, k1, k2, j); end
+    end
 end
 
 "Forward substitution of the diagonal block: Y[k1:k2, j] ← L[k1:k2, k1:k2]⁻¹ Y[k1:k2, j]."
