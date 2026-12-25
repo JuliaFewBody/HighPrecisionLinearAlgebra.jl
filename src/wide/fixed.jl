@@ -275,6 +275,9 @@ struct _WidePanel{D}
     s::Array{Int64,3}
 end
 _WidePanel{D}(g::Int, n::Int) where {D} = _WidePanel{D}(zeros(UInt64, 8, D, g, n), fill(WideFloats.EZERO, 8, g, n), zeros(Int64, 8, g, n))
+"A panel in working memory (`_with_work`), not cleared, and the numbers it takes there."
+_work_panel(::Val{D}, w, o, g::Int, n::Int) where {D} = _WidePanel{D}(_take!(w, o, UInt64, 8, D, g, n), _take!(w, o, Int64, 8, g, n), _take!(w, o, Int64, 8, g, n))
+_panel_size(::Val{D}, g::Int, n::Int) where {D} = _work_size(8, D, g, n) + 2_work_size(8, g, n)
 @inline function _wload(A::_WidePanel{D}, g, c) where {D}
     o = 64 * (g - 1 + size(A.d, 3) * (c - 1))
     _WCore8{D}(ntuple(k -> (@inline; vload(_WU, pointer(A.d) + D * o + 64(k - 1))), Val(D)), vload(_WI, pointer(A.e) + o), vload(_WI, pointer(A.s) + o))

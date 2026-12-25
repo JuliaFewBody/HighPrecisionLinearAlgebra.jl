@@ -1,0 +1,86 @@
+# Triangular solves, packed reading, working memory and the IFMA path of WideFloat matrices
+using WideFloats: WideFloats, WideFloat, Wide256, Wide512, WideVec
+
+@testset "wide: packed elements eight at a time ($T)" for T in (WideFloat{3}, Wide256, WideFloat{8}, Wide512, WideFloat{16}, WideFloat{21})
+    D = T.parameters[1]; n = 19; W = WidePacked{D}(n)
+    full = prevfloat(one(T))                                        # every digit used
+    for (r, ex) in enumerate((-60:60, -3000:3000, -2^26:2^20:2^26)), special in (false, true)
+        for j in 1:n, i in j:n
+            x = T(rand((-1, 1))) * (rand() < 0.3 ? full : T(rand()) + T(rand()) * T(2)^-60) * T(2)^rand(ex)
+            special && rand() < 0.1 && (x = T(rand((0.0, Inf, -Inf, NaN))))
+            W[i, j] = x
+        end
+        @test all(isequal(WideVec{D}(HP._wide_eight(Val(D), W, i0, 8, j))[l], W[i0+l, j]) for j in 1:n for i0 in 0:n-8 for l in 1:8)
+    end
+end
+
+@testset "wide: triangular solves of vectors ($T)" for T in (Wide256, Wide512)
+    prec = 2 * precision(T)
+    for n in (31, 32, 33, 96, 217, 520), graded in (false, true)
+        L = tril(T.(randn(n, n))) / T(2n) + I; graded && (d = [T(2)^rand(-200:200) for _ in 1:n]; L = d .* L)
+        b = T.(randn(n)); LB, bB = setprecision(() -> (BigFloat.(L), BigFloat.(b)), BigFloat, prec)
+        x = llt_solve!(copy(b), L); z = lt_solve!(copy(b), L)
+        setprecision(BigFloat, prec) do
+            y = LowerTriangular(LB) \ bB; X = transpose(LowerTriangular(LB)) \ y; Z = transpose(LowerTriangular(LB)) \ bB
+            s = graded ? BigFloat.(d) : ones(BigFloat, n); err(u, v) = Float64(maximum(abs.(s .* (BigFloat.(u) - v))) / maximum(abs.(s .* v)))
+            @test err(x, X) <= 100n * Float64(eps(T)) && err(z, Z) <= 100n * Float64(eps(T))
+        end
+        P = WidePacked(L); Q = [i >= j ? P[i, j] : zero(T) for i in 1:n, j in 1:n]                   # (packing rounds)
+        @test llt_solve!(copy(b), P) == llt_solve!(copy(b), Q) && lt_solve!(copy(b), P) == lt_solve!(copy(b), Q)
+        for k in (1, n ÷ 2, n)                                      # zeros stay exact zeros
+            e = zeros(T, n); e[k] = 1; @test iszero(lt_solve!(copy(e), L)[k+1:n]) && !iszero(lt_solve!(e, L)[k])
+        end
+        @test iszero(llt_solve!(zeros(T, n), L)) && iszero(lt_solve!(zeros(T, n), P))
+        v = zeros(T, n + 3); v[2:n+1] = b; @test llt_solve!(view(v, 2:n+1), L) == x && iszero(v[1]) && iszero(v[n+2])
+    end
+    n = 100; L = Matrix{T}(I, n, n) + tril(T.(randn(n, n)), -1) / T(n); b = ones(T, n)
+    for bad in (T(NaN), T(Inf)); c = copy(b); c[40] = bad; @test !all(isfinite, llt_solve!(c, L)); end
+    @test llt_solve!(copy(b), L; nb=12) ≈ llt_solve!(copy(b), L)
+end
+
+@testset "wide: solves do not depend on the number of threads" begin
+    f = tempname() * ".jl"
+    write(f, """
+        using HighPrecisionLinearAlgebra, WideFloats
+        n = 700; L = Wide256[i == j ? 2 + 1 / Wide256(i) : i > j ? Wide256((7i + 13j) % 101 - 50) / (100n) : 0 for i in 1:n, j in 1:n]
+        print(hash(BigFloat.(llt_solve!([1 / Wide256(i) for i in 1:n], WidePacked(L)))))
+        """)
+    out = map(t -> read(`$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -t$t $f`, String), (1, 3))
+    @test out[1] == out[2] && !isempty(out[1])
+end
+
+@testset "working memory" begin
+    a = HP._with_work(w -> (w[1] = 1; HP._with_work(v -> (@test pointer(v) != pointer(w); v[1] = 2), 100); (w[1], length(w) >= 1000)), 1000)
+    @test a == (1.0, true)
+    @test_throws ErrorException HP._with_work(w -> error("x"), 10)
+    o = Ref(0); HP._with_work(w -> (HP._take!(w, o, Float64, 3, 3); @test o[] == 16; @test_throws ArgumentError HP._take!(w, o, Float64, length(w) - 15)), 32)   # (w may be longer than asked for)
+    part = HP._WORK_PART[]                                          # blocks that are given back at once: the same factor
+    try
+        A = Wide256.(randn(150, 150)); A = A * A' + 150I; L = copy(A); @test chol_lower_crt_left!(L)
+        HP._WORK_PART[] = typemax(Int); L2 = copy(A); @test chol_lower_crt_left!(L2); @test tril(L) == tril(L2)
+    finally
+        HP._WORK_PART[] = part
+    end
+    HP._with_work(w -> fill!(w, NaN), 10^6)                         # dirty memory
+    for T in (Wide256, Float64x4, BigFloat)
+        A = T.(randn(150, 150)); A = A * A' + 150I; L = fresh(A); @test chol_lower_crt_left!(L); HP._with_work(w -> fill!(w, NaN), 10^7)
+        L2 = fresh(A); @test chol_lower_crt_left!(L2); @test tril(L) == tril(L2)
+    end
+end
+
+HP.has_ifma() && @testset "wide: Cholesky with IFMA products and digits ($T)" for T in (WideFloat{3}, Wide256, WideFloat{8}, Wide512, WideFloat{21}, Float64x4, BigFloat)
+    for n in (96, 97, 200, 333), graded in (false, true)
+        X = T.(randn(n, n)); A = X * X' + T(n) / 1000 * I
+        graded && (d = [T(2)^rand(-100:100) for _ in 1:n]; A = d .* A .* d')
+        s = [sqrt(A[i, i]) for i in 1:n]
+        B = fresh(A); C = fresh(A); @test chol_lower_crt_left!(B; ifma=false) && chol_lower_crt_left!(C; ifma=true)
+        @test all(abs(B[i, j] - C[i, j]) <= 4 * eps(T) * s[i] for j in 1:n for i in j:n)
+        old = HP._IFMA_KMAX[]
+        try
+            HP._IFMA_KMAX[] = 120; E = fresh(A); @test chol_lower_crt_left!(E; ifma=true); @test tril(E) == tril(C)
+        finally
+            HP._IFMA_KMAX[] = old
+        end
+        B = fresh(A); B[n-5, n-5] = -B[n-5, n-5]; @test !chol_lower_crt_left!(B; ifma=true)
+    end
+end

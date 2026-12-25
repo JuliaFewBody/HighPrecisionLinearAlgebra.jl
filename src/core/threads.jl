@@ -107,23 +107,27 @@ end
 # synchronizes them with a spinning barrier. The operation order is the same, so the result is bit-identical.
 # ---------------------------------------------------------------------------------------------
 
-"Sense-reversing barrier (spin, yield every spinlimit iterations)."
-struct _Barrier
-    n::Int
-    cnt::Threads.Atomic{Int}
-    gen::Threads.Atomic{Int}
+"Barrier (spin, yield every spinlimit iterations). The two counters lie on cache lines of their own: arriving tasks do not disturb the waiting ones."
+mutable struct _Barrier
+    const n::Int
+    pad1::NTuple{16,Int}
+    @atomic cnt::Int
+    pad2::NTuple{16,Int}
+    @atomic gen::Int
+    pad3::NTuple{16,Int}
+    _Barrier(n::Int) = (z = ntuple(_ -> 0, Val(16)); new(n, z, 0, z, 0, z))
 end
-
-_Barrier(n::Int) = _Barrier(n, Threads.Atomic{Int}(0), Threads.Atomic{Int}(0))
-
-@inline function _bwait(b::_Barrier, spinlimit::Int=4096)
-    g = b.gen[]
-    if Threads.atomic_add!(b.cnt, 1) == b.n - 1
-        b.cnt[] = 0
-        Threads.atomic_add!(b.gen, 1)
+_bwait(b::_Barrier, spinlimit::Int=4096) = _lu_bwait(() -> nothing, b, spinlimit)
+"As `_bwait`, and the last task to arrive runs f() before the others go on."
+@inline function _lu_bwait(f, b::_Barrier, spinlimit::Int=4096)
+    g = @atomic b.gen
+    if (@atomic b.cnt += 1) == b.n
+        f()
+        @atomic b.cnt = 0
+        @atomic b.gen += 1
     else
         spins = 0
-        while b.gen[] == g
+        while (@atomic b.gen) == g
             spins += 1
             spins >= spinlimit ? (yield(); spins = 0) : ccall(:jl_cpu_pause, Cvoid, ())
         end
@@ -164,6 +168,38 @@ function _calloc_array(::Type{T}, dims::Int...) where {T}
     p == C_NULL && throw(OutOfMemoryError())
     unsafe_wrap(Array, Ptr{T}(p), dims; own=false)
 end
+
+"""
+    _with_work(f, n) -> f(w)
+
+f with `n` numbers of working memory w (not cleared). The last block is held by a weak reference and used again by the next call, since
+giving memory back and touching it anew takes 10 to 20 % of a factorization on many threads; a full garbage collection
+releases it. Blocks over 1/`_WORK_PART` of the machine's memory are released at once. A call within f gets a block of its own.
+"""
+function _with_work(f::F, n::Int) where {F}
+    if 8n > Sys.total_memory() ÷ _WORK_PART[]
+        w = _calloc_array(Float64, n)
+        try; return f(w); finally; _free_array!(w); end
+    end
+    old = @lock _WORK_LOCK (x = _WORK[].value; _WORK[] = WeakRef(nothing); x)
+    w = old isa Vector{Float64} && length(old) >= n ? old : Vector{Float64}(undef, n)
+    try
+        return GC.@preserve w f(w)
+    finally
+        @lock _WORK_LOCK ((x = _WORK[].value) isa Vector{Float64} && length(x) >= length(w) || (_WORK[] = WeakRef(w)))
+    end
+end
+const _WORK_PART = Ref(32)
+const _WORK = Ref(WeakRef(nothing))
+const _WORK_LOCK = ReentrantLock()
+
+"The next array of a block from `_with_work`: o[] numbers are taken so far. Its size in the block is `_work_size(dims...)`."
+function _take!(w::Vector{Float64}, o::Ref{Int}, ::Type{T}, dims::Int...) where {T}
+    a = o[]; o[] = a + _work_size(dims...)
+    o[] <= length(w) || throw(ArgumentError("working memory: $(o[]) of $(length(w)) numbers"))
+    unsafe_wrap(Array, Ptr{T}(pointer(w, a + 1)), dims)
+end
+_work_size(dims::Int...) = 8cld(prod(dims), 8)
 
 const _MMAPPED = Dict{UInt,Int}()           # address => bytes of the arrays from `_mmap_array` (released with munmap)
 const _MMAPPED_LOCK = ReentrantLock()

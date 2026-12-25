@@ -67,7 +67,8 @@ _wide_chol_nan(N) = eltype(N) <: WideFloat ? chol_lower_crt_left!(N) : _wide_cho
             end
             k = M ÷ 2 + 7; N = deepcopy(S); N[k, k] = T(1e-3); C = deepcopy(N)                # fails at column k
             if T <: WideFloat
-                @test HW._wide_direct!(C; ifma=false, sme=false) == k && C == N
+                @test HW._wide_direct!(C; ifma=false, sme=false) == k && !(C[k, k] > 0)       # the pivot, as `_chol_info` expects
+                @test HW._chol_info(C) == k && triu(C, 1) == triu(N, 1)
             else
                 @test !_wide_chol!(C) && HW._chol_info(C) == k
             end

@@ -1004,10 +1004,10 @@ end
     end
 end
 
-"L of the dgemm path without WideFloats digits, which rounds the panels as the IFMA path does."
-function own_digits(A)
+"L without WideFloats digits, as for sizes they do not cover and for restarts. There the IFMA and dgemm paths round alike."
+function own_digits(A; ifma=false)
     HP._WIDE[] = false
-    try L = fresh(A); chol_lower_crt_left!(L; nb=64, ifma=false, sme=false); return tril!(L) finally HP._WIDE[] = true end
+    try L = fresh(A); @test chol_lower_crt_left!(L; nb=64, ifma, sme=false); return tril!(L) finally HP._WIDE[] = true end
 end
 
 @testset "left-looking residue Cholesky (dgemm and IFMA)" begin
@@ -1025,12 +1025,13 @@ end
             if has_ifma()
                 L3 = fresh(A); @test chol_lower_crt_left!(L3; nb=64, ifma=true); tril!(L3)
                 @test rel(L3) <= 4 * rel(Lr) + 1e-94
-                @test L3 == own_digits(A)                          # both paths: the same sums, rounded once
+                Lo = own_digits(A); @test own_digits(A; ifma=true) == Lo     # both paths: the same sums, rounded once
+                @test rel(L3) <= rel(Lo) + 1e-94 && maximum(abs(L3[i, j] - L2[i, j]) / sqrt(A[i, i]) for j in 1:M for i in j:M) <= 1e-94
                 old = HP._IFMA_KMAX[]
                 try
                     HP._IFMA_KMAX[] = 100                          # reductions in the middle of the sums: exact, same result
                     L4 = fresh(A); @test chol_lower_crt_left!(L4; nb=64, ifma=true); tril!(L4)
-                    @test L4 == L3
+                    @test L4 == L3 && own_digits(A; ifma=true) == Lo
                 finally
                     HP._IFMA_KMAX[] = old
                 end
@@ -1057,7 +1058,7 @@ end
         if has_ifma()
             L3 = fresh(A); @test chol_lower_crt_left!(L3; nb=64, ifma=true); tril!(L3)
             @test rel(L3) <= 4 * rel(Lr) + 1e-60
-            @test L3 == own_digits(A)
+            @test own_digits(A; ifma=true) == own_digits(A)
         end
     end
     H2 = Float64x4.(randn(M, M)); H2 = H2 + H2'
@@ -1103,6 +1104,7 @@ include("numbertypes.jl")
 include("cholesky_wide.jl")
 include("wide_products.jl")
 include("wide_packed.jl")
+include("parallel_wide.jl")
 include("complex.jl")
 
 @testset "inverse" begin

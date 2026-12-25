@@ -138,23 +138,6 @@ function _lu_subpanel!(A::AbstractMatrix{T}, prow, pos, s1, s2, m, ipiv) where {
     st[][3]
 end
 
-"As `_bwait`, and the last task to arrive runs f() before the others go on."
-@inline function _lu_bwait(f, b::_Barrier, spinlimit::Int=4096)
-    g = b.gen[]
-    if Threads.atomic_add!(b.cnt, 1) == b.n - 1
-        f()
-        b.cnt[] = 0
-        Threads.atomic_add!(b.gen, 1)
-    else
-        spins = 0
-        while b.gen[] == g
-            spins += 1
-            spins >= spinlimit ? (yield(); spins = 0) : ccall(:jl_cpu_pause, Cvoid, ())
-        end
-    end
-    nothing
-end
-
 """
 Factor columns c1:c2 over rows c1:m (right-looking, partial pivoting); swaps touch only columns c1:c2. Return the first
 zero pivot (0 if none). With c2 ≤ m this is `_lu_subpanel!` (a team of tasks that meets once per column at a spinning

@@ -71,6 +71,7 @@ function llt_solve!(b::AbstractVector{T}, L::AbstractMatrix{T}; nb::Int=32) wher
     par = Threads.nthreads() > 1 && M >= 2nb
     blocks = [(k1, min(k1 + nb - 1, M)) for k1 in 1:nb:M]
     isempty(blocks) && return b
+    _wide_sweeps!(b, L, nb, true) && return b
     ch = _stream_chunks(L, nb); pf = ch === nothing ? nothing : _prefetch(L, ch); q = 0
     @inbounds for (k1, k2) in blocks                    # L y = b
         pf === nothing || (q = _advance!(pf, ch, q, k2, false))
@@ -97,6 +98,7 @@ function lt_solve!(b::AbstractVector{T}, L::AbstractMatrix{T}; nb::Int=32) where
     size(L) == (M, M) || throw(DimensionMismatch("L is $(size(L)), b has length $M"))
     nb >= 1 || throw(ArgumentError("nb = $nb must be positive"))
     M == 0 && return b
+    _wide_sweeps!(b, L, nb, false) && return b
     _lt_backward!(b, L, [(k1, min(k1 + nb - 1, M)) for k1 in 1:nb:M], Threads.nthreads() > 1 && M >= 2nb)
 end
 

@@ -115,7 +115,7 @@ end
 _wide_direct!(A; kw...) = nothing            # WideFloat: factor/cholesky_left_wide.jl
 _wide_mul_direct!(C, A, B, sub; kw...) = false          # WideFloat: products/gemm_wide.jl
 _wide_lu_direct!(A) = nothing                # WideFloat: factor/lu_left_wide.jl
-"Cholesky `f!` on a packed copy of the lower triangle; A stays unchanged if it is not positive definite."
+"Cholesky `f!` on the lower triangle, of WideFloat numbers as they are, else on a packed copy (A then stays unchanged if it is not positive definite)."
 function _nt_chol!(f!, A::StridedMatrix{X}; kw...) where {X}
     info = f! === chol_lower_crt_left! ? _wide_direct!(A; kw...) : nothing
     info === nothing || return info == 0

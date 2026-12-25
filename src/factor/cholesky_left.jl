@@ -20,10 +20,10 @@ of the finished columns of L are kept and every element of L is reconstructed fr
 The residue products: with `ifma = true` (the default on CPUs with AVX-512 IFMA) 52-bit integer multiply-add with
 primes below 2^52; else with `sme = true` (the default on Apple M4 and later, see `has_sme`; `HPLA_SME=0` turns it off)
 Arm SME int16 → int64 outer products with primes below 2^16, the residues of L kept as Int16; otherwise Float64 dgemms
-with primes below about 2^23. On the dgemm path, matrices of Float64x3, Float64x4, WideFloat or BigFloat up to 1041 bits
+with primes below about 2^23. On the IFMA and dgemm paths, matrices of Float64x3, Float64x4, WideFloat or BigFloat up to 1041 bits
 from M = 96 on are factored with the digits of WideFloats.jl, eight rows at a time (at `done = 0`; panels of at most 96
-columns). On all other paths each panel is factored left-looking in sub-panels of 8 columns, and all give
-the same result. `leaf`, `ozmin` and `wc` are accepted for compatibility and unused.
+columns). On all other paths each panel is factored left-looking in sub-panels of 8 columns, and all agree up
+to a small part of the last place. `leaf`, `ozmin` and `wc` are accepted for compatibility and unused.
 
 If a diagonal element is not positive (zero, negative, NaN or ±Inf) before any work, false is returned and A is left
 unchanged; a failure found later leaves A partly overwritten, as `chol_lower!`.
@@ -39,7 +39,7 @@ is the time the CPU threads wait for them), `:reconstruction`, `:panel` (extende
 sub-panels) and `:residues`. With the digits of WideFloats.jl: `:copy`, `:products`, `:products_panel`, `:panel` (triangles on
 the diagonal) and `:rows` (reconstruction, solve and residues of the rows below, in one pass).
 
-Extra memory: about M²/2 × (number of primes) × 8 bytes for the residues of L (14 primes on the IFMA path and 34 on
+Extra memory (kept for the next call until a full garbage collection, unless it is over 1/32 of the machine's memory): about M²/2 × (number of primes) × 8 bytes for the residues of L (14 primes on the IFMA path and 34 on
 the dgemm path for 320 bits), × 2 bytes on the SME path (44 primes).
 """
 function chol_lower_crt_left!(A::AbstractMatrix{T}; nb::Int=256, leaf::Int=16, ozmin::Int=16, wc::Int=128,
@@ -53,6 +53,7 @@ function chol_lower_crt_left!(A::AbstractMatrix{T}; nb::Int=256, leaf::Int=16, o
     nb = max(1, min(nb, M))
     eL = Vector{Int}(undef, M)                    # row scales from the diagonal (rows ≤ done: unused)
     _diag_scales!(eL, A) || return false
+    ifma && _ifma_ok() && _wide_chol(A, bits, M, done) && return _chol_left_wide_ifma!(A, eL, bits, nb, times) == 0
     ifma && (bk = _LeftIfma(bits, 16cld(nb, 16), M))    # checks for IFMA before any work
     sme &= !ifma                                         # IFMA first, then SME, then dgemm
     sme && !has_sme() && throw(ArgumentError("SME residue products are not available (see has_sme)"))
@@ -113,6 +114,7 @@ function _chol_left_sme! end
 
 # Panels with the digits of WideFloats.jl: methods in cholesky_left_wide.jl.
 function _chol_left_wide! end
+function _chol_left_wide_ifma! end
 function _wide_chol end
 
 "Whether the dgemm path factors its panels with `_chol_left_wide!` where it applies (switch for comparisons and tests)."
