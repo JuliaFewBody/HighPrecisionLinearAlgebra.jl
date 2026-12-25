@@ -1,12 +1,11 @@
 # LinearAlgebra integration: after `using HighPrecisionLinearAlgebra`, `A * B` and `mul!(C, A, B[, α, β])` for matrices of
-# MultiFloat (Float64x2 … Float64x8) or BigFloat elements use the Ozaki scheme, or the threaded plain product when that is
+# MultiFloat (Float64x2 … Float64x4) or BigFloat elements use the Ozaki scheme, or the threaded plain product when that is
 # faster (`matmul_method`).
 #
 # This adds methods to LinearAlgebra.mul! for element types defined elsewhere (type piracy), restricted to dense strided
 # matrices (and their transposes) of one element type; `set_matmul!(:generic)` restores LinearAlgebra's own method.
 
-const _HPReal = Union{BigFloat,MultiFloat{Float64,2},MultiFloat{Float64,3},MultiFloat{Float64,4},MultiFloat{Float64,5},
-                      MultiFloat{Float64,6},MultiFloat{Float64,7},MultiFloat{Float64,8}}
+const _HPReal = Union{BigFloat,MultiFloat{Float64,2},MultiFloat{Float64,3},MultiFloat{Float64,4}}
 
 const _HPMat{T} = Union{StridedMatrix{T},Transpose{T,<:StridedMatrix{T}},Adjoint{T,<:StridedMatrix{T}}}
 
