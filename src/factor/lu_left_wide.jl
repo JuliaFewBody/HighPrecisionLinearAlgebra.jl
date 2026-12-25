@@ -7,7 +7,7 @@
 # changed and the caller takes the recursive method.
 
 const _WIDE_LU_MIN = Ref(96)
-_wide_lu(A, k::Int) = _WIDE_LU[] && !has_ifma() && eltype(A) <: _WideElem && k >= _WIDE_LU_MIN[] && _wide_size(_nbits(A)) !== nothing
+_wide_lu(A, k::Int) = _WIDE_LU[] && eltype(A) <: _WideElem && k >= _WIDE_LU_MIN[] && _wide_size(_nbits(A)) !== nothing
 const _WIDE_LU_SW = 16               # columns factored at a time, a multiple of 8
 
 struct _LuWide{D}

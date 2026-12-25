@@ -98,6 +98,7 @@ end
 # WideFloat matrices as they are (`_nt_gemm!`, which has checked that A and B are finite); false: not taken here
 function _wide_mul_direct!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::AbstractMatrix{T}, sub::Bool; wc::Int=256, backend::Symbol=:auto, times=nothing) where {T<:WideFloat}
     backend === :auto && (backend = _auto_backend())
+    wc > 0 && backend === :ifma && _ifma_ok() && _wide_ifma_gemm(C, A, B, size(A, 2)) && (_ifma_call(_gemm_wide_ifma!, C, A, B, sub, wc, times); return true)
     wc > 0 && backend === :blas && _wide_gemm(C, _nbits(C)) || return false
     _gemm_ozaki_wide!(C, A, B, sub, wc, times)
     true

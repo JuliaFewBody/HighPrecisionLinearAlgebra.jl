@@ -117,6 +117,8 @@ mutable struct _Barrier
     pad3::NTuple{16,Int}
     _Barrier(n::Int) = (z = ntuple(_ -> 0, Val(16)); new(n, z, 0, z, 0, z))
 end
+"Gives up the CPU: with as many threads as CPUs, the one that all wait for may be without one."
+_os_yield() = @static Sys.isunix() ? (ccall(:sched_yield, Cint, ()); nothing) : nothing
 _bwait(b::_Barrier, spinlimit::Int=4096) = _lu_bwait(() -> nothing, b, spinlimit)
 "As `_bwait`, and the last task to arrive runs f() before the others go on."
 @inline function _lu_bwait(f, b::_Barrier, spinlimit::Int=4096)
@@ -129,7 +131,7 @@ _bwait(b::_Barrier, spinlimit::Int=4096) = _lu_bwait(() -> nothing, b, spinlimit
         spins = 0
         while (@atomic b.gen) == g
             spins += 1
-            spins >= spinlimit ? (yield(); spins = 0) : ccall(:jl_cpu_pause, Cvoid, ())
+            spins >= spinlimit ? (yield(); _os_yield(); spins = 0) : ccall(:jl_cpu_pause, Cvoid, ())
         end
     end
     nothing

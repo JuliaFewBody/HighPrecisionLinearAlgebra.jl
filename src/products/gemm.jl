@@ -99,6 +99,7 @@ function gemm_ozaki!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::AbstractMatr
     backend === :sme && (has_sme() || throw(ArgumentError("SME residue products are not available (see has_sme)")))
     backend === :sme && return _gemm_ozaki_sme!(C, A, B, sub, wc, times)
     backend === :ifma && (_ifma_ok() || throw(ArgumentError("IFMA residue products are not available (see has_ifma)")))
+    backend === :ifma && _wide_ifma_gemm(C, A, B, size(A, 2)) && return _crt_plain(() -> _ifma_call(_gemm_wide_ifma!, C, A, B, sub, wc, times), C)
     backend === :ifma && return _crt_plain(() -> _gemm_ozaki_ifma!(C, A, B, sub, wc, times), C)
     backend === :int8_mixed && return _crt_plain(() -> _gemm_ozaki_int8!(C, A, B, sub, wc, times, Val(:cpu); mixed=true), C)
     backend in (:int8, :int8_cuda) &&
@@ -721,6 +722,8 @@ function _gemm_ozaki_sme_batch!(Cs, As, Bs, sub::Bool, times)
     Cs
 end
 
-# On the digits of WideFloats.jl: methods in gemm_wide.jl.
+# On the digits of WideFloats.jl: methods in gemm_wide.jl and gemm_wide_ifma.jl.
 function _wide_gemm end
 function _gemm_ozaki_wide! end
+function _wide_ifma_gemm end
+function _gemm_wide_ifma! end

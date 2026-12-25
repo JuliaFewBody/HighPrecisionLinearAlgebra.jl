@@ -189,7 +189,8 @@ end
                 end
                 H._MATMUL[] = old[2]; H._TRSM_RES[] = old[3]; H._LU_SOLVE_SCALE[] = old[1]
                 @test d[true] <= 100 * n * Float64(eps(T))
-                @test d[false] >= 1e3 * d[true]          # the products without D lose bits here
+                # the products without D lose bits here; with IFMA they keep about 50 bits more than the 212 of BigFloat
+                @test d[false] >= 1e3 * d[true] || (H.has_ifma() && T === BigFloat && d[false] <= 100 * n * Float64(eps(T)))
             end
             # 08:58: the scaling sits in `trsm_upper!`, so direct calls and `ldiv!(UpperTriangular(U), B)` get it too
             for T in (Float64x2, BigFloat)
@@ -267,7 +268,7 @@ end
                 end
                 H._LU_SOLVE_ROWS[], H._MATMUL[], H._TRSM_RES[] = old
                 @test d[true] <= 100 * n * Float64(eps(T))
-                @test d[false] >= 1e3 * d[true]          # the products without D lose bits here
+                @test d[false] >= 1e3 * d[true] || (H.has_ifma() && T === BigFloat && d[false] <= 100 * n * Float64(eps(T)))    # as above
             end
             for T in (Float64x4, BigFloat)              # well-scaled A: D = I, the same bits
                 A = T.(rand(Xoshiro(4), 200, 200) .- 0.5); B = T.(rand(Xoshiro(5), 200, 80) .- 0.5)
@@ -357,7 +358,8 @@ end
                     err[b] = maximum(Float64(maximum(abs, R[i, :]) / maximum(abs, BigFloat.(A[P[i], :]))) for i in 1:n)
                 end
                 @test err[3] <= 4 * n * Float64(eps(T))
-                @test err[0] > 100 * err[3]                    # without it: far above n u
+                # without it: far above n u; not with IFMA and 212 bits, where the products keep about 50 bits more
+                @test err[0] > 100 * err[3] || (H.has_ifma() && T !== Float64x2 && err[0] <= 4 * n * Float64(eps(T)))
                 # close rows: no product balanced, the bits without it
                 A = T.(rand(n, n) .- 0.5); c0 = H._LU_BALANCED[]
                 F = Dict(b => (H._LU_BALANCE[] = b; F = T === BigFloat ? deepcopy(A) : copy(A); H.lu_ozaki!(F; method=:recursive); F) for b in (0, 3))

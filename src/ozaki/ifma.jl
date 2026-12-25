@@ -58,6 +58,12 @@ const _V0 = ntuple(_ -> VecElement(UInt64(0)), Val(8))
     t
 end
 
+"""
+f(args...), hidden from the compiler: Julia may compile a call that it can resolve although it is never made, as in the image of a package,
+and LLVM stops with an error at an IFMA instruction the CPU does not have. For every way into functions whose types lead to `_mlo` and `_mhi`.
+"""
+_ifma_call(f, args...) = Base.inferencebarrier(f)(args...)
+
 const _HAS_IFMA = Ref{Union{Nothing,Bool}}(nothing)
 
 """

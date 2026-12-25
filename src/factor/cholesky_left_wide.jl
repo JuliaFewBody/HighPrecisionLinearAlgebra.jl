@@ -147,7 +147,7 @@ Cholesky of the lower triangle of a matrix of WideFloat numbers in place: 0, or 
 function _wide_direct!(A::AbstractMatrix{<:WideFloat}; nb::Int=256, ifma::Bool=has_ifma(), sme::Bool=has_sme(), done::Int=0, times=nothing, kw...)
     M = LinearAlgebra.checksquare(A); eL = Vector{Int}(undef, M)
     (ifma || !sme) && _wide_chol(A, _nbits(A), M, done) && _lower_code(A) == 0 && _diag_scales!(eL, A) || return nothing
-    ifma ? _chol_left_wide_ifma!(A, eL, _nbits(A), nb, times) : _chol_left_wide!(A, eL, _nbits(A), max(1, min(nb, M)); times)
+    ifma ? _ifma_call(_chol_left_wide_ifma!, A, eL, _nbits(A), nb, times)::Int : _chol_left_wide!(A, eL, _nbits(A), max(1, min(nb, M)); times)
 end
 
 function _diag_scales!(eL, A::AbstractMatrix{<:WideFloat})

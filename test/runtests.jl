@@ -479,7 +479,9 @@ end
             HP._DATA_BITS[] = false
             ref = [gemm_ozaki!(fresh(C0[i]), As[i], Bs[i]; sub) for i in idx]
             HP._DATA_BITS[] = true
-            @test gemm_ozaki_batch!(fresh.(C0[idx]), As[idx], Bs[idx]; sub) == ref
+            R = gemm_ozaki_batch!(fresh.(C0[idx]), As[idx], Bs[idx]; sub)
+            # with IFMA the bits of the inputs also choose the conversion of the numbers, so the last bits may differ
+            @test R == ref || (has_ifma() && all(maximum(abs.(R[s] - ref[s])) <= 4 * eps(U) * (30 * maximum(abs, As[i]) * maximum(abs, Bs[i]) + 10) for (s, i) in enumerate(idx)))
         end
     end
     As = [Float64x2.(randn(m, 20)) for m in (10, 33)]; Bs = [Float64x2.(randn(20, n)) for n in (7, 40)]   # unequal sizes

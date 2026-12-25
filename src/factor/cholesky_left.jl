@@ -53,7 +53,7 @@ function chol_lower_crt_left!(A::AbstractMatrix{T}; nb::Int=256, leaf::Int=16, o
     nb = max(1, min(nb, M))
     eL = Vector{Int}(undef, M)                    # row scales from the diagonal (rows ≤ done: unused)
     _diag_scales!(eL, A) || return false
-    ifma && _ifma_ok() && _wide_chol(A, bits, M, done) && return _chol_left_wide_ifma!(A, eL, bits, nb, times) == 0
+    ifma && _ifma_ok() && _wide_chol(A, bits, M, done) && return _ifma_call(_chol_left_wide_ifma!, A, eL, bits, nb, times)::Int == 0
     ifma && (bk = _LeftIfma(bits, 16cld(nb, 16), M))    # checks for IFMA before any work
     sme &= !ifma                                         # IFMA first, then SME, then dgemm
     sme && !has_sme() && throw(ArgumentError("SME residue products are not available (see has_sme)"))

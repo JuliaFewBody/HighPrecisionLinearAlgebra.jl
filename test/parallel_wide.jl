@@ -112,3 +112,27 @@ HP.has_ifma() && @testset "wide: Cholesky with IFMA products and digits ($T)" fo
         B = fresh(A); B[n-5, n-5] = -B[n-5, n-5]; @test !chol_lower_crt_left!(B; ifma=true)
     end
 end
+
+HP.has_ifma() && @testset "wide: products with IFMA and digits ($T)" for T in (WideFloat{3}, Wide256, WideFloat{8}, Wide512, WideFloat{21}, Float64x4, BigFloat)
+    for (m, k, n) in ((17, 9, 7), (33, 20, 40), (24, 50, 13), (48, 200, 30), (30, 1500, 5)), graded in (false, true)
+        A = T.(randn(m, k)) ./ T(3); B = T.(randn(k, n)) ./ T(7); C = T.(randn(m, n))
+        if graded
+            A .*= [T(2)^rand(-300:300) for _ in 1:m]; B .*= [T(2)^rand(-300:300) for _ in 1:n]'; A[2, :] .= 0; B[:, 3] .= 0
+        end
+        for i in 3:7:m; A[i, :] ./= T(2)^60; A[i, i%k+1] = 1 - T(2)^-90; end                  # the top digit of 1 - 2^-90 is 2^51 there
+        for j in 2:5:n; B[:, j] ./= T(2)^60; B[j%k+1, j] = T(2)^-70 - 1; end
+        a = [maximum(abs, A[i, :]) for i in 1:m]; b = [maximum(abs, B[:, j]) for j in 1:n]
+        @test HP._wide_ifma_gemm(C, A, B, k)
+        HP._with_work(w -> fill!(w, NaN), 10^6)
+        for sub in (true, false), wc in (16, 256)
+            X = gemm_ozaki!(fresh(C), A, B; sub, wc, backend=:ifma); Y = gemm_ozaki!(fresh(C), A, B; sub, wc, backend=:blas)
+            @test all(abs(X[i, j] - Y[i, j]) <= 2 * eps(T) * (k * a[i] * b[j] + abs(Y[i, j])) for i in 1:m, j in 1:n)
+        end
+        old = HP._IFMA_KMAX[]
+        try
+            X = gemm_ozaki!(fresh(C), A, B; backend=:ifma); HP._IFMA_KMAX[] = 60; @test gemm_ozaki!(fresh(C), A, B; backend=:ifma) == X
+        finally
+            HP._IFMA_KMAX[] = old
+        end
+    end
+end
