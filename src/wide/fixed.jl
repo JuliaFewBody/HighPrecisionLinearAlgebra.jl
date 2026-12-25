@@ -75,36 +75,37 @@ end
 
 """
 Signed columns 0..H (0: guard) -> digits 1..H in [-2^51, 2^51]; the last column counts modulo 2^52. The number the digits stand for is
-in (-1/2, 1/2). Just below 1/2 the last digit rounds up to 2^51, which is -2^51 modulo 2^52: `_top_digit` finds its sign.
+in (-1/2, 1/2). Just below 1/2 the last digit rounds up to 2^51, which is -2^51 modulo 2^52: `_top_digit` finds its sign from
+what is below it, down to the part of the guard digit that is rounded away.
 """
 @generated function _balance(t::NTuple{L,_WI}) where {L}
     q = quote
         Base.@_inline_meta
-        c = (t[1] + $(1 << 51)) >> 52
+        c = (t[1] + $(1 << 51)) >> 52; g = t[1] - (c << 52)
     end
     for k in 2:L
         push!(q.args, :(v = t[$k] + c; c = (v + $(1 << 51)) >> 52; $(Symbol(:d, k)) = _digit_float(v - (c << 52))))
     end
     d = Expr(:tuple, [Symbol(:d, k) for k in 2:L]...)
-    push!(q.args, :(any($(Symbol(:d, L)) == _WF(-2.0^51)) ? _top_digit($d) : $d))
+    push!(q.args, :(any($(Symbol(:d, L)) == _WF(-2.0^51)) ? _top_digit($d, g) : $d))
     q
 end
-"The digits d with the last one, where it is -2^51, turned into 2^51 if the rest is negative."
-@noinline function _top_digit(d::NTuple{H,_WF}) where {H}
-    r = _WF(0.0); for k in 1:H-1; r = muladd(r, _WF(2.0^-52), d[k]); end            # digits below 2^51: the sum has the sign of the rest
+"The digits d with the last one, where it is -2^51, turned into 2^51 if the rest is negative; g: the rounded guard digit."
+@noinline function _top_digit(d::NTuple{H,_WF}, g::_WI) where {H}
+    r = _digit_float(g); for k in 1:H-1; r = muladd(r, _WF(2.0^-52), d[k]); end            # the sum has the sign of the rest
     ntuple(k -> (@inline; k == H ? vifelse((d[H] == _WF(-2.0^51)) & (r < _WF(0.0)), _WF(2.0^51), d[H]) : d[k]), Val(H))
 end
 
 """
-Columns t ± x·l, cut below the guard digit; l: J digits in memory for all eight numbers, J = H, or H + 1 with an integer digit.
+Columns t ± x·l, cut below the guard digit; l: J digits in memory for all eight numbers (`ST` apart), J = H, or H + 1 with an integer digit.
 Each product is split exactly into its high and low parts, whose bit patterns are summed as integers.
 """
-@generated function _addmul(t::NTuple{L,_WI}, x::NTuple{H,_WF}, l::Ptr{Float64}, ::Val{J}, ::Val{SG}) where {L,H,J,SG}
+@generated function _addmul(t::NTuple{L,_WI}, x::NTuple{H,_WF}, l::Ptr{Float64}, ::Val{J}, ::Val{SG}, ::Val{ST}=Val(1)) where {L,H,J,SG,ST}
     q = quote; Base.@_inline_meta; end
     off = zeros(Int64, L); op = SG > 0 ? :+ : :-; s(k) = Symbol(:t, k)
     for k in 1:L; push!(q.args, :($(s(k)) = t[$k])); end
     for j in 0:J-1
-        push!(q.args, :(y = _WF(unsafe_load(l, $(j + 1)))))
+        push!(q.args, :(y = _WF(unsafe_load(l, $(ST * j + 1)))))
         for i in max(0, H - 2 - j):H-1
             k = i + j - H + 2                                   # column of the low part
             push!(q.args, :(h = fma(x[$(i + 1)], y, _PMAG)))
@@ -116,6 +117,14 @@ Each product is split exactly into its high and low parts, whose bit patterns ar
     q
 end
 
+"Move the carries of the columns up, so that further products can be added; the top column keeps everything."
+@generated function _carry_columns(t::NTuple{L,_WI}) where {L}
+    q = quote; Base.@_inline_meta; c = _WI(0); end
+    for k in 1:L-1; push!(q.args, :(v = t[$k] + c; c = (v + $(1 << 51)) >> 52; $(Symbol(:d, k)) = v - (c << 52))); end
+    push!(q.args, :($(Symbol(:d, L)) = t[$L] + c)); push!(q.args, Expr(:tuple, [Symbol(:d, k) for k in 1:L]...))
+    q
+end
+@inline _load_digits(p::Ptr{Float64}, ::Val{D}) where {D} = ntuple(k -> (@inline; vload(_WF, p + 64(k - 1))), Val(D))
 "The numbers x·2^{-e} (|x| < 2^{e-1}) as columns 0..H."
 @inline function _to_fixed(x::_WCore8{D}, e::_WI, ::Val{H}) where {D,H}
     u = max(52 * x.e - e, -2^24); n = -_fld52(u); t = reinterpret(_WU, u + 52n)

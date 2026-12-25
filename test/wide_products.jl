@@ -138,3 +138,23 @@ end
     b = BigFloat(; precision=precision(T))
     for x in (0.0, -0.0, Inf, -Inf, NaN); @test isequal(HWP._get(T, HWP._put!(b, T(x))), T(x)) && isequal(b, big(x)); end
 end
+
+# 2026-12-25: a largest element just below a power of 2, with every digit full, is rounded up to one half of its scale; its sign was lost
+@testset "wide: numbers with full digits, $T" for T in (HWP.WideFloat{3}, Wide256, Wide512, HWP.WideFloat{21})
+    o = prevfloat(one(T)); D = length(o.c.d); u = big(2.0)^-precision(T)
+    for x in (o, -o), j in 0:3, H in (D, D + 1)
+        y = x; for _ in 1:j; y = x > 0 ? prevfloat(y) : nextfloat(y); end
+        d = HWP._balance(HWP._to_fixed(HWP.WideVec(y).c, HWP._WI(1), Val(H)))
+        @test _high(() -> abs(2 * sum(big(d[k][1]) * big(2.0)^(52 * (k - 1 - H)) for k in 1:H) - BigFloat(y; precision=2400)) <= big(2.0)^(-52H))
+    end
+    A = o .* [isodd(i * j + i ÷ 3) ? 1 : -1 for i in 1:24, j in 1:30]; B = _rn(T, 30, 24, 4) ./ 8; for i in 1:24; B[i, i] = isodd(i) ? o : -o; end
+    old = set_matmul!(:ozaki)
+    try
+        for (X, Y) in ((A, B), (B, A), (A, copy(A')), (T(2)^-70 .* A, T(2)^90 .* B))
+            _high(() -> (R = _loops(_ex.(X), _ex.(Y)); @test maximum(abs.(_ex.(X * Y) - R)) <= 200 * u * maximum(abs.(R))))
+        end
+        _high(() -> (R = _loops(_ex.(A), _ex.(A)'); @test maximum(abs.(_ex.(A * A') - R)) <= 200 * u * maximum(abs.(R))))
+    finally
+        set_matmul!(old)
+    end
+end

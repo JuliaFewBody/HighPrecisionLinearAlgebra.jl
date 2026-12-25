@@ -26,7 +26,7 @@ using Mmap
 using Serialization
 using Serialization: AbstractSerializer
 using SIMD: Vec, vload, vstore, vifelse, shufflevector
-using WideFloats: WideFloats, WideFloat
+using WideFloats: WideFloats, WideFloat, WideVec
 
 # Layers: each file uses only names defined in itself or in files included before it.
 # core: element types, threads, storage (RAM and disk)
@@ -53,6 +53,7 @@ include("products/syrk.jl")
 include("products/gemm.jl")
 include("products/gemm_wide.jl")
 include("products/matmul.jl")
+include("products/gemm_2m.jl")
 include("products/gemm_complex.jl")
 include("products/matvec.jl")
 include("products/structured.jl")

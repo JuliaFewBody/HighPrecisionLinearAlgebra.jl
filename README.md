@@ -75,7 +75,8 @@ HighPrecisionLinearAlgebra.@number_type T
 
 `A * B`, `mul!`, `lu(A)`, `A \ B`, `inv(A)` and `det(A)` work on dense matrices of `Complex{T}` with `T` = `Float64x2` … `Float64x4`, `BigFloat`
 or a `WideFloat` type; `gemm_ozaki!`, `lu_ozaki!` and `lu_solve!` take them too. Small MultiFloat blocks are computed eight rows at a time,
-larger ones as one real Ozaki product. The LU of a 160 × 160 `Complex{Float64x4}` matrix takes about 32 ms on one core (AVX-512).
+larger ones as one real Ozaki product. A complex product costs two residue products per prime instead of four. The LU of a 160 × 160 matrix
+takes about 30 ms on one core (AVX-512) for `Complex{Float64x4}` and `Complex{Wide256}`.
 QR, eigenvalues and singular values of complex matrices still use the generic methods.
 
 ## Performance status

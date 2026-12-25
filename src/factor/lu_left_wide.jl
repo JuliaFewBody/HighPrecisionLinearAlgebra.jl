@@ -60,7 +60,6 @@ end
 
 @inline _tptr(w::_LuWide{D}, c, g) where {D} = pointer(w.T) + 64 * (D + 1) * (c - 1 + _WIDE_LU_SW * (g - 1))
 @inline _xptr(w::_LuWide{D}, c, g) where {D} = pointer(w.X) + 64 * D * (c - 1 + _WIDE_LU_SW * (g - 1))
-@inline _load_digits(p::Ptr{Float64}, ::Val{D}) where {D} = ntuple(k -> (@inline; vload(_WF, p + 64(k - 1))), Val(D))
 @inline _store_columns!(p, x::NTuple{L}) where {L} = (ntuple(k -> (@inline; vstore(x[k], p + 64(k - 1)); nothing), Val(L)); nothing)
 "Σ x_k 2^{52(k - H)}: the numbers in units of the last place of the top digit, rounded."
 @inline function _fixed_float(x::NTuple{H,_WF}) where {H}

@@ -28,13 +28,6 @@ end
     push!(q.args, Expr(:tuple, [:($(s(k)) - $(off[k])) for k in 1:L]...))
     q
 end
-"Move the carries of the columns up, so that further products can be added; the top column keeps everything."
-@generated function _carry_columns(t::NTuple{L,_WI}) where {L}
-    q = quote; Base.@_inline_meta; c = _WI(0); end
-    for k in 1:L-1; push!(q.args, :(v = t[$k] + c; c = (v + $(1 << 51)) >> 52; $(Symbol(:d, k)) = v - (c << 52))); end
-    push!(q.args, :($(Symbol(:d, L)) = t[$L] + c)); push!(q.args, Expr(:tuple, [Symbol(:d, k) for k in 1:L]...))
-    q
-end
 const _CARRY_EVERY = 32              # products between carries: 32 · H (2^50 + 2^51) < 2^61 for H ≤ 21
 
 "The sums of the lanes of several column tuples (columns [8, L, q] at p) as numbers of E digits with the scales e: q of them."

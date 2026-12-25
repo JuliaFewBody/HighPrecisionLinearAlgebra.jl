@@ -62,3 +62,45 @@
         end
     end
 end
+
+@testset "complex kernels: 2M and fixed-point sums ($T)" for T in (HP.WideFloat{3}, HP.WideFloat{6}, HP.WideFloat{8}, HP.WideFloat{11}, HP.WideFloat{21},
+                                                                    Float64x4)
+    p = precision(T); setprecision(BigFloat, 2p + 200) do
+        Random.seed!(5); up(X) = Complex{BigFloat}.(X)
+        rnd(m, n) = T.(sum(BigFloat.(randn(m, n)) .* big(2.0)^(-50k) for k in 0:(p ÷ 50))); crnd(m, n) = complex.(rnd(m, n), rnd(m, n))
+        parts(X) = [real.(X) imag.(X)]
+        # elementwise: |error| ≤ q u (|A||B| + |C|)
+        good(X, C, A, B, s, q) = all(abs.(up(X) - (up(C) + s * up(A) * up(B))) .<= q * big(2.0)^-p * (abs.(up(A)) * abs.(up(B)) + abs.(up(C)) .+ big(2.0)^-9000))
+        for (m, K, n) in ((1, 1, 1), (13, 5, 7), (24, 40, 17), (9, 70, 135)), sub in (false, true)
+            A = crnd(m, K); B = crnd(K, n); C = crnd(m, n); P = HP._gemm_2m!(parts(C), parts(A), parts(B), sub)
+            @test good(complex.(P[:, 1:n], P[:, n+1:end]), C, A, B, sub ? -1 : 1, 8 * sqrt(K) + 8)
+        end
+        A = fill(complex(prevfloat(one(T)), -prevfloat(one(T))), 9, 64); B = fill(complex(-prevfloat(one(T)), prevfloat(one(T))), 64, 9); C = zero(A[:, 1:9])
+        P = HP._gemm_2m!(parts(C), parts(A), parts(B), false); @test good(complex.(P[:, 1:9], P[:, 10:end]), C, A, B, 1, 8)
+        if T <: HP.WideFloat
+            fixed(C, A, B) = (L = HP._lanes(C); ok = HP._lv_gemm_fixed!(L, HP._lanes(A), HP._lanes(B), 1:cld(size(C, 1), 8), 1:size(A, 2), 1:size(C, 2)); (ok, HP._unlanes!(copy(C), L)))
+            ok, X = fixed(C, A, B); @test ok && good(X, C, A, B, -1, 4)
+            for (m, K, n) in ((1, 1, 1), (8, 4, 3), (13, 9, 7), (24, 40, 17)), q in (0, 300)
+                d = T(2) .^ rand(-q:q, K); A = crnd(m, K) .* transpose(d); B = crnd(K, n) ./ d; C = crnd(m, n)
+                K > 5 && (B[3, :] .= 0; A[1, :] .= 0; B[:, 2] .= 0)
+                ok, X = fixed(C, A, B); @test ok && good(X, C, A, B, -1, 4)
+            end
+            A = crnd(8, 5); B = crnd(5, 2); C = crnd(8, 2)
+            for x in (T(NaN), T(Inf), T(2)^(1 << 24))
+                Y = copy(A); Y[2, 3] = x; ok, X = fixed(C, Y, B); @test !ok && X == C
+                Y = copy(B); Y[4, 1] = x; ok, X = fixed(C, A, Y); @test !ok && X == C
+            end
+            for Y in (copy(A), zero(A)); Y[2, 3] = T(2)^-(1 << 24); ok, X = fixed(C, Y, B); @test ok ? good(X, C, Y, B, -1, 4) : X == C; end
+            # small real or imaginary parts keep their digits, whichever way they are computed
+            for sh in (15, 30, 60, 200), im_ in (false, true), wh in 1:3
+                sm(X) = im_ ? complex.(real.(X), imag.(X) .* T(2)^-sh) : complex.(real.(X) .* T(2)^-sh, imag.(X))
+                Y = wh == 2 ? A : sm(A); Z = wh == 1 ? B : sm(B); L = HP._lanes(zero(C)); HP._lv_gemm!(L, HP._lanes(Y), HP._lanes(Z), 1:1, 1:5, 1:2)
+                X = HP._unlanes!(copy(C), L); R = -up(Y) * up(Z); a = (abs.(real.(up(Y))), abs.(imag.(up(Y)))); b = (abs.(real.(up(Z))), abs.(imag.(up(Z))))
+                @test all(abs.(real.(up(X) - R)) .<= 16 * big(2.0)^-p * (a[1] * b[1] + a[2] * b[2])) && all(abs.(imag.(up(X) - R)) .<= 16 * big(2.0)^-p * (a[1] * b[2] + a[2] * b[1]))
+            end
+            Y = copy(A); Y[2, 3] = T(2)^(1 << 24); L = HP._lanes(C); HP._lv_gemm!(L, HP._lanes(Y), HP._lanes(B), 1:1, 1:5, 1:2)
+            @test isapprox(HP._unlanes!(copy(C), L), C - Y * B; rtol=1e-30)
+        end
+        n = 130; A = crnd(n, n); F = lu(A); R = up(A[F.p, :]); @test Float64(maximum(abs.(up(F.L) * up(F.U) - R)) / maximum(abs.(R))) <= 500 * Float64(big(2.0)^-min(p, 1000))
+    end
+end
