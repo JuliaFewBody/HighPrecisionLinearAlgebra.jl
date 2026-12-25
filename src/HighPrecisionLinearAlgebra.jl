@@ -63,6 +63,7 @@ include("products/symmetric.jl")
 include("products/symmetric_wide.jl")
 # factor: triangular solves, Cholesky, LU, QR, inverse
 include("factor/triangular_wide.jl")
+include("factor/triangular_wide_ifma.jl")
 include("factor/triangular.jl")
 include("factor/cholesky.jl")
 include("factor/cholesky_left.jl")

@@ -162,28 +162,36 @@ const _WIDE_LEAF = Ref(128)         # rows of a block
 
 "The rows k1:k2 of L⁻¹Y with the block L[k1:k2, k1:k2]."
 function _trsm_leaf_wide!(Y, L, k1::Int, k2::Int, ::Val{D}) where {D}
-    n = k2 - k1 + 1; N = size(Y, 2); G = cld(N, 8); zero_ = zero(WideFloat{D}).c
+    n = k2 - k1 + 1; N = size(Y, 2); G = cld(N, 8)
     l8 = Matrix{_WCore8{D}}(undef, n, n)                            # l8[k, i]: L[i, k] in eight lanes; on the diagonal its inverse
-    @inbounds for i in 1:n
-        for k in 1:i-1; l8[k, i] = WideFloats.WideVec(L[k1-1+i, k1-1+k]).c; end
-        l8[i, i] = WideFloats.WideVec(inv(L[k1-1+i, k1-1+i])).c
-    end
+    _leaf_lanes!(l8, L, k1, n, i -> @inbounds inv(L[i, i]))
     nt = clamp(n * n * N ÷ 2_MIN_WORK, 1, min(Threads.nthreads(), G)); next = Threads.Atomic{Int}(1); chunk = max(1, G ÷ 8nt)
     function work()
         x = Vector{_WCore8{D}}(undef, n)
         while (g0 = Threads.atomic_add!(next, chunk)) <= G
             for g in g0:min(g0 + chunk - 1, G)
-                j0 = 8(g - 1); m = min(8, N - j0)
-                @inbounds for i in 1:n
-                    y = WideFloats.join_lanes(ntuple(l -> l <= m ? (@inbounds Y[k1-1+i, j0+l]).c : zero_, Val(8)))
-                    i > 1 && (y = _sub_products(y, x, k -> (@inline; @inbounds l8[k, i]), i - 1))
-                    y = x[i] = (WideFloats.WideVec{D}(y) * WideFloats.WideVec{D}(l8[i, i])).c
-                    for l in 1:m; Y[k1-1+i, j0+l] = WideFloat{D}(WideFloats.lane(y, l)); end
-                end
+                _leaf_solve!(Y, x, l8, k1, n, 8(g - 1), min(8, N - 8(g - 1)))
             end
             GC.safepoint()
         end
     end
     nt == 1 ? work() : (@sync for _ in 1:nt; Threads.@spawn work(); end)
     nothing
+end
+"l8[k, i]: L[k1 - 1 + i, k1 - 1 + k] in eight lanes, k < i <= n, and dinv(i) on the diagonal."
+function _leaf_lanes!(l8, L, k1::Int, n::Int, dinv::F) where {F}
+    @inbounds for i in 1:n
+        for k in 1:i-1; l8[k, i] = WideFloats.WideVec(L[k1-1+i, k1-1+k]).c; end
+        l8[i, i] = WideFloats.WideVec(dinv(k1 - 1 + i)).c
+    end
+end
+"The rows k1:k1+n-1 of the columns j0+1:j0+m, m <= 8, by forward substitution."
+function _leaf_solve!(Y, x::Vector{_WCore8{D}}, l8, k1::Int, n::Int, j0::Int, m::Int) where {D}
+    zero_ = zero(WideFloat{D}).c
+    @inbounds for i in 1:n
+        y = WideFloats.join_lanes(ntuple(l -> l <= m ? (@inbounds Y[k1-1+i, j0+l]).c : zero_, Val(8)))
+        i > 1 && (y = _sub_products(y, x, k -> (@inline; @inbounds l8[k, i]), i - 1))
+        y = x[i] = (WideFloats.WideVec{D}(y) * WideFloats.WideVec{D}(l8[i, i])).c
+        for l in 1:m; Y[k1-1+i, j0+l] = WideFloat{D}(WideFloats.lane(y, l)); end
+    end
 end

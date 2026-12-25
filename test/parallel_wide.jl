@@ -136,3 +136,27 @@ HP.has_ifma() && @testset "wide: products with IFMA and digits ($T)" for T in (W
         end
     end
 end
+
+HP.has_ifma() && @testset "wide: triangular solves with IFMA, columns apart ($T)" for T in (Wide256, WideFloat{9}, Wide512)
+    ex(x) = BigFloat(x)
+    for (m, n, kind) in ((128, 24, :plain), (150, 30, :plain), (200, 100, :plain), (150, 60, :growth), (200, 50, :identity), (150, 50, :graded), (131, 49, :next)), nb in (48, 64)
+        L = T.(tril(randn(m, m))) ./ T(3); for i in 1:m; L[i, i] = 3 + abs(L[i, i]); end; Y = T.(randn(m, n)) ./ T(7)
+        kind === :growth && for i in 1:m; L[i, i] = T(1) / 8; end                       # X grows by many orders of magnitude
+        kind === :identity && (Y = Matrix{T}(I, m, n))
+        kind === :graded && (L = [T(2)^rand(-200:200) for _ in 1:m] .* L; Y = Y .* [T(2)^rand(-200:200) for _ in 1:n]'; Y[:, 3] .= 0)
+        kind === :next && (Y .= 0; Y[1, :] .= 1 - T(2)^-90; L .= 0; for i in 1:m; L[i, i] = 1; i > 1 && (L[i, 1] = 1 - T(2)^-80; L[i, i-1] = T(2)^-60); end)
+        old = HP._WIDE_TRSM_NB[]
+        try
+            HP._WIDE_TRSM_NB[] = nb; HP._with_work(w -> fill!(w, NaN), 10^6)
+            X = copy(Y); @test HP._trsm_wide_ifma!(X, L, 1, m)
+            kind === :graded && @test all(iszero, X[:, 3])
+            setprecision(BigFloat, 1300) do
+                D = abs.(ex.(L) * ex.(X) - ex.(Y)); W = abs.(ex.(L)) * abs.(ex.(X)); @test all(D .<= 4 * ex(eps(T)) .* W)
+            end
+        finally
+            HP._WIDE_TRSM_NB[] = old
+        end
+        F = copy(L); F[5, 5] = 0; X = copy(Y); @test !HP._trsm_wide_ifma!(X, F, 1, m) && X == Y      # left to the other method
+        X[2, 1] = NaN; @test !HP._trsm_wide_ifma!(X, L, 1, m)
+    end
+end

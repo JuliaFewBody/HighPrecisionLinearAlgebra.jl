@@ -191,6 +191,7 @@ end
 
 function _trsm_rec!(Y, L, k1, k2, leaf)
     k2 - k1 + 1 <= leaf && return _trsm_block!(Y, L, k1, k2)
+    eltype(Y) <: WideFloat && _wide_ifma_trsm(Y, L, k2 - k1 + 1) && _ifma_call(_trsm_wide_ifma!, Y, L, k1, k2)::Bool && return
     m = eltype(Y) <: WideFloat ? k1 - 1 + leaf * cld(cld(k2 - k1 + 1, leaf), 2) : (k1 + k2) ÷ 2      # (whole blocks)
     _trsm_rec!(Y, L, k1, m, leaf)
     _gemm!(view(Y, m+1:k2, :), view(L, m+1:k2, k1:m), view(Y, k1:m, :); sub=true)
