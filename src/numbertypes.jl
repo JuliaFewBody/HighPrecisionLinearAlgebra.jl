@@ -175,7 +175,7 @@ end
 function _nt_ldiv!(A::_HPTri{X}, B::StridedMatrix{X}) where {X}
     n = size(A, 1)
     size(B, 1) == n || throw(DimensionMismatch(lazy"A has size $(size(A)), B has $(size(B, 1)) rows"))
-    _nt_generic(min(n, size(B, 2))) && return invoke(LinearAlgebra.ldiv!, Tuple{LinearAlgebra.UpperOrLowerTriangular,AbstractVecOrMat}, A, B)
+    (_nt_generic(n) || size(B, 2) < (X <: WideFloat ? 4 : _LA_LU_MIN)) && return invoke(LinearAlgebra.ldiv!, Tuple{LinearAlgebra.UpperOrLowerTriangular,AbstractVecOrMat}, A, B)
     Base.mightalias(B, parent(A)) && throw(ArgumentError("B must not be aliased with A"))
     X <: WideFloat && (_check_diag(A); return _trsolve!(B, A))                 # as it is, with `_nt_gemm!`
     _nt_back!(B, setprecision(() -> ldiv!(_nt_in(A), _nt_in(B)), BigFloat, precision(X)))
@@ -186,4 +186,12 @@ function _nt_trsm!(Y::StridedMatrix{X}, L::StridedMatrix{X}; kw...) where {X}
     min(M, size(Y, 2)) < _LA_LU_MIN && return ltri_solve!(Y, L)
     X <: WideFloat && return invoke(trsm_lower_ozaki!, Tuple{AbstractMatrix{X},AbstractMatrix{X}}, Y, L; kw...)
     _nt_back!(Y, setprecision(() -> trsm_lower_ozaki!(_nt_in(Y), parent(_nt_in(LowerTriangular(L))); kw...), BigFloat, precision(X)))
+end
+# `F \ B` and `inv(F)`: both triangles at once, since the solve with L needs the sizes of the rows of U (`_lu_solve_lower!`)
+function LinearAlgebra.ldiv!(F::LinearAlgebra.LU{X,<:StridedMatrix{X}}, B::StridedMatrix{X}) where {X<:WideFloat}
+    n = LinearAlgebra.checksquare(F.factors)
+    (_nt_generic(n) || size(B, 2) < 4) && return invoke(LinearAlgebra.ldiv!, Tuple{LinearAlgebra.LU,AbstractVecOrMat}, F, B)
+    F.info > 0 && throw(SingularException(F.info))
+    _check_diag(UpperTriangular(F.factors))
+    lu_solve!(B, F.factors, convert(Vector{Int}, F.ipiv))
 end

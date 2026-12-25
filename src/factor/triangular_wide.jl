@@ -195,3 +195,17 @@ function _leaf_solve!(Y, x::Vector{_WCore8{D}}, l8, k1::Int, n::Int, j0::Int, m:
         for l in 1:m; Y[k1-1+i, j0+l] = WideFloat{D}(WideFloats.lane(y, l)); end
     end
 end
+
+"Whether solves with unit lower and with upper triangles go through `_trsm_rec!`, as `trsm_lower_ozaki!`: from four columns on, for WideFloat."
+_wide_tri(B) = eltype(B) <: WideFloat && size(B, 2) >= 4 && _WIDE_TRI[]
+const _WIDE_TRI = Ref(true)
+"A as a lower triangle: with rows and columns in reverse order (`flip`: A is an upper triangle), and with ones on the diagonal (`unit`)."
+struct _Triangle{T,S<:AbstractMatrix{T}} <: AbstractMatrix{T}
+    A::S
+    n::Int
+    flip::Bool
+    unit::Bool
+end
+_Triangle(A::AbstractMatrix{T}, flip::Bool, unit::Bool) where {T} = _Triangle{T,typeof(A)}(A, size(A, 1), flip, unit)
+Base.size(t::_Triangle) = (t.n, t.n)
+Base.@propagate_inbounds Base.getindex(t::_Triangle{T}, i::Int, j::Int) where {T} = t.unit && i == j ? one(T) : t.flip ? t.A[t.n+1-i, t.n+1-j] : t.A[i, j]

@@ -1,7 +1,7 @@
 name = "HighPrecisionLinearAlgebra"
 uuid = "d87fc852-dd95-4f87-831c-e4755d032461"
 authors = ["Satoshi Mitsui", "Shuhei Ohno"]
-version = "0.1.20"
+version = "0.1.21"
 
 [deps]
 GenericLinearAlgebra = "14197337-ba66-59df-a3e3-ca00e7dcff7a"

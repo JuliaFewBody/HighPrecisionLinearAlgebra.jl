@@ -32,15 +32,7 @@ _zero_one(A::AbstractMatrix{BigFloat}) = (p = _prec(A); (BigFloat(0; precision=p
 "Whether `_gemm!` runs C ± A B (A M×K, N columns) on the CPU threads (`gemm_mt!`): its choice, repeated here."
 function _gemm_on_cpu(A::AbstractMatrix{T}, N::Int) where {T}
     M, K = size(A)
-    meth = if T <: _HPReal
-        _MATMUL[] === :naive ? :naive : _MATMUL[] === :ozaki ? :ozaki :
-            matmul_method(T, M, N, K; bits=T === BigFloat ? _prec(A) : nbits_of(T))
-    elseif T <: MultiFloat && K >= 32 && M * N >= 1024
-        :ozaki
-    else
-        :naive
-    end
-    meth !== :ozaki
+    !_gemm_ozaki(A, M, N, K)
 end
 
 """
@@ -214,8 +206,7 @@ the update. The recursive `_geqrt3!` did these with small products: 2026-12-12 1
 """
 function _geqr2_team!(A::AbstractMatrix{E}, Tm::AbstractMatrix{E}) where {E}
     m, n = size(A)
-    nt = clamp(m * n ÷ _lu_work_unit(A), 1, Threads.nthreads())
-    rng = collect(Iterators.partition(1:m, cld(m, nt))); nt = length(rng)
+    rng = collect(Iterators.partition(1:m, cld(m, clamp(m * n ÷ _lu_work_unit(A), 1, Threads.nthreads())))); nt = length(rng)      # (assigned once: the closures use it)
     ss = zeros(E, nt); w = zeros(E, n, nt); u = zeros(E, n, nt)       # partial sums of each task
     W = zeros(E, n); U = zeros(E, n); τs = zeros(E, n); st = Ref((zero(E), true))
     function step1!(j)                                                # the reflector of column j
@@ -343,8 +334,7 @@ its own BigFloats); the reflector's scalars as in `_larfg!`.
 """
 function _geqr2_team!(A::AbstractMatrix{BigFloat}, Tm::AbstractMatrix{BigFloat})
     m, n = size(A); pr = _prec(A)
-    nt = clamp(m * n ÷ _lu_work_unit(A), 1, Threads.nthreads())
-    rng = collect(Iterators.partition(1:m, cld(m, nt))); nt = length(rng)
+    rng = collect(Iterators.partition(1:m, cld(m, clamp(m * n ÷ _lu_work_unit(A), 1, Threads.nthreads())))); nt = length(rng)      # (assigned once: the closures use it)
     nb() = BigFloat(0; precision=pr)
     z0 = nb()
     ss = [nb() for _ in 1:nt]; w = [nb() for _ in 1:n, _ in 1:nt]; u = [nb() for _ in 1:n, _ in 1:nt]

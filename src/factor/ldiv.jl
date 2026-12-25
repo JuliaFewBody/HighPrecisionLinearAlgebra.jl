@@ -377,6 +377,7 @@ _trsolve!(B, A::UnitUpperTriangular) = _trsm_upper_unit!(B, parent(A))
 function _trsm_upper_unit!(B::AbstractMatrix{T}, U::AbstractMatrix{T}; leaf::Int=_TRSM_LEAF[]) where {T}
     n = size(U, 1)
     n == 0 && return B
+    _wide_tri(B) && (_trsm_rec!(view(B, n:-1:1, :), _Triangle(U, true, true), 1, n, _WIDE_LEAF[]); return B)
     if n <= leaf
         f = cols -> _bwd_upper_unit!(B, U, cols)
         Threads.nthreads() == 1 || n * n * size(B, 2) < _MIN_WORK ? f(axes(B, 2)) : _foreach_chunk(f, axes(B, 2))

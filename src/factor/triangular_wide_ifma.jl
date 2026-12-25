@@ -52,7 +52,7 @@ end
 function _trsm_columns!(Y::AbstractMatrix{WideFloat{D}}, L, dinv, j0::Int, nc::Int, LT, eL, (Gl, Gh, Bp, R), l8::Matrix{_WCore8{D}}, w::_WideIfma{H}, buf) where {D,H}
     M = size(Y, 1); nb = size(l8, 1); eX = fill(typemin(Int), nc); e = similar(eX); seg = 1
     x = Vector{_WCore8{D}}(undef, nb)
-    below!(k1, k2, a, b) = (_trsm_products!(Gl, Gh, LT, Bp, k1, k2, a, b, nc, M, w); _trsm_subtract!(Y, _IfmaSums(Gl, Gh, 0), eL, eX, k1, k2, j0, nc, w))
+    below!(k1, k2, a, b) = (_slab_products!(Gl, Gh, LT, Bp, k1, k2, a, b, nc, M, w); _slab_combine!(Y, _IfmaSums(Gl, Gh, 0), eL, eX, k1, k2, j0, nc, true, w))
     for k1 in 1:nb:M
         k2 = min(k1 + nb - 1, M); n = k2 - k1 + 1
         k1 > seg && below!(k1, k2, seg, k1 - 1)
@@ -64,54 +64,7 @@ function _trsm_columns!(Y::AbstractMatrix{WideFloat{D}}, L, dinv, j0::Int, nc::I
             any(!=(typemin(Int)), eX) && for r1 in k2+1:nb:M; below!(r1, min(r1 + nb - 1, M), seg, k1 - 1); end
             seg = k1; for j in 1:nc; eX[j] = e[j] == typemin(Int) ? e[j] : e[j] + _WIDE_TRSM_ROOM; end
         end
-        _trsm_keep!(Bp, R, Y, eX, k1, n, j0, nc, w, buf)
+        _slab_keep!(Bp, R, Y, eX, k1, n, j0, nc, w, buf)
         GC.safepoint()
-    end
-end
-
-"G ← L[k1:k2, a:b]·X[a:b, :] in residues."
-function _trsm_products!(Gl, Gh, LT, Bp, k1::Int, k2::Int, a::Int, b::Int, nc::Int, M::Int, w)
-    ld, nw, nm = size(Gl); K = b - a + 1; km = _IFMA_KMAX[]; kc = _ifma_kc(K, km); ts = (k1 - 1) >> 4 + 1:(k2 - 1) >> 4 + 1
-    GC.@preserve Gl Gh Bp for m in 1:nm, t in ts
-        A = LT[t]; i0 = 16(t - first(ts)); pA = pointer(A) + 128 * ((m - 1) * size(A, 2) + a - 1); cnt = 0
-        GC.@preserve A for q in 0:kc:K-1
-            kn = min(kc, K - q)
-            if cnt + kn > km                                                     # reduce before the sums can overflow
-                for j in 1:6cld(nc, 6), i in i0+1:i0+16; _ifma_norm!(Gl, Gh, i, j, m, w.cp); end
-                cnt = 1
-            end
-            for jt in 1:cld(nc, 6)
-                off = 8 * (i0 + ld * (6(jt - 1) + nw * (m - 1)))
-                _ifma_k16x6!(pointer(Gl) + off, pointer(Gh) + off, ld, pA + 128q, pointer(Bp) + 48 * (M * (jt - 1 + (nw ÷ 6) * (m - 1)) + a - 1 + q), kn, q > 0)
-            end
-            cnt += kn
-        end
-    end
-end
-
-"Y[k1:k2, j0+1:j0+nc] -= G, in the scales eL[i] and eX[j]."
-function _trsm_subtract!(Y, G::_IfmaSums, eL, eX, k1::Int, k2::Int, j0::Int, nc::Int, w::_WideIfma{H}) where {H}
-    zero_ = ntuple(_ -> _WI(0), Val(H + 2))
-    GC.@preserve Y for j in 1:nc
-        eb = @inbounds eX[j]; eb == typemin(Int) && continue
-        for g in 1:cld(k2 - k1 + 1, 8)
-            i0 = k1 - 1 + 8(g - 1); n = min(8, k2 - i0); has = l -> l <= n && (@inbounds eL[i0+l]) != typemin(Int)
-            ev = _WI(ntuple(l -> (@inline; has(l) ? (@inbounds eL[i0+l]) + eb + 54 : 0), Val(8)))
-            _wide_combine!(Y, nothing, i0, n, j0 + j, _from_fixed(_balance(_sub_sums(zero_, G, g, j, w, nothing)), ev, Val(H)))
-        end
-    end
-end
-
-"The residues of the rows k1:k1+n-1 of X, packed for the products."
-function _trsm_keep!(Bp, R, Y, eX, k1::Int, n::Int, j0::Int, nc::Int, w::_WideIfma{H}, buf) where {H}
-    st = Ptr{Int64}(pointer(buf)); F = _IfmaFactor([R], 0); nm = length(w.p)
-    GC.@preserve buf Y Bp R for g in 1:cld(nc, 8)
-        c0 = 8(g - 1); l1 = min(8, nc - c0)
-        ev = _WI(ntuple(l -> (@inline; l <= l1 && (@inbounds eX[c0+l]) != typemin(Int) ? (@inbounds eX[c0+l]) + 1 : 0), Val(8)))
-        for k in 1:n; _keep_residues!(F, nothing, _balance(_fixed_eight(l -> (@inline; _el(Y, k1 - 1 + k, j0 + c0 + l)), eltype(Y), l1, ev, Val(H), st)), 1, k, w); end
-        @inbounds for m in 1:nm, l in 1:8
-            jt, r = fldmod1(c0 + l, 6)
-            @simd ivdep for k in 1:n; Bp[r, k1-1+k, jt, m] = R[l, k, m]; end
-        end
     end
 end

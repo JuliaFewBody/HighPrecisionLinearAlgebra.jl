@@ -160,3 +160,46 @@ HP.has_ifma() && @testset "wide: triangular solves with IFMA, columns apart ($T)
         X[2, 1] = NaN; @test !HP._ifma_call(HP._trsm_wide_ifma!, X, L, 1, m)
     end
 end
+
+HP.has_ifma() && @testset "wide: products with IFMA by column groups and by ranges of k ($T)" for T in (Wide256, WideFloat{9}, Wide512, Float64x4, BigFloat)
+    setprecision(BigFloat, 256) do
+        fresh_(X) = T === BigFloat ? map(x -> x + 0, X) : copy(X); D = Val(HP._WIDE_SIZES[HP._wide_size(HP._nbits(zeros(T, 1, 1)))]); u = Float64(eps(T)); old = HP._IFMA_KMAX[]
+        for (f!, sizes) in ((HP._gemm_wide_slabs!, ((1, 1, 24), (17, 9, 31), (200, 33, 60), (40, 150, 250))), (HP._gemm_wide_inner!, ((1, 300, 1), (17, 260, 31), (64, 300, 25)))),
+            (m, k, n) in sizes, sub in (false, true), km in (60, 4096)
+
+            rnd(p, q) = T.(randn(p, q)) ./ T(3); A = rnd(m, k); B = rnd(k, n); C = rnd(m, n)
+            m > 5 && (A[3, 2] = 1 - T(2)^-90; A[5, :] ./= T(2)^100; A[7, :] .= T(0); B[:, 4] .= T(0); B[2, :] .= -1 + T(2)^-100)
+            X = try
+                HP._IFMA_KMAX[] = km; HP._with_work(w -> fill!(w, NaN), 10^6); HP._ifma_call(f!, fresh_(C), fresh_(A), fresh_(B), sub, D)
+            finally
+                HP._IFMA_KMAX[] = old
+            end
+            setprecision(BigFloat, 1300) do
+                b(x) = BigFloat.(x); P = b(A) * b(B); R = sub ? b(C) - P : b(C) + P; s = maximum(abs, b(A); dims=2) * maximum(abs, b(B); dims=1)
+                @test all(abs.(b(X) - R) .<= 2u .* (abs.(b(C)) .+ abs.(P) .+ s))
+            end
+        end
+    end
+end
+
+@testset "wide: solves with unit and with upper triangles ($T)" for T in (Wide256, Wide512)
+    for (n, r) in ((20, 5), (150, 7), (200, 60)), kind in (:plain, :rows, :cols, :both)
+        x() = T(randn()) + T(randn()) * T(2)^-60 + T(randn()) * eps(T); A = [x() for _ in 1:n, _ in 1:n]
+        kind in (:rows, :both) && (A = [T(2)^rand(-100:100) for _ in 1:n] .* A); kind in (:cols, :both) && (A = A .* [T(2)^rand(-100:100) for _ in 1:n]')
+        B = r == 60 ? Matrix{T}(I, n, r) : [x() for _ in 1:n, _ in 1:r]; F = lu(A); X = F \ B; V = UnitUpperTriangular(F.factors') \ B; W = UpperTriangular(F.factors) \ B
+        setprecision(BigFloat, 2600) do
+            b(z) = BigFloat.(z); u = big(eps(T)); L = b(Matrix(F.L)); U = b(Matrix(F.U))
+            @test all(abs.(b(A) * b(X) - b(B))[F.p, :] .<= 2u .* (abs.(L) * (abs.(U) * abs.(b(X)))) .+ big(2.0)^-9000)
+            @test all(abs.(U * b(W) - b(B)) .<= 4u .* (abs.(U) * abs.(b(W)) + abs.(b(B))))
+            kind in (:plain, :cols) && (M = L'; @test all(abs.(M * b(V) - b(B)) .<= 4u .* (abs.(M) * abs.(b(V)) + abs.(b(B)))))
+        end
+        G = copy(F.factors); G[3, 3] = 0; @test_throws SingularException UpperTriangular(G) \ B
+        A[2, :] .= 0; @test_throws SingularException lu(A) \ B
+    end
+end
+
+@testset "no boxed variables in the inner loops" begin                 # a variable assigned twice and used in a closure: slow, more so with more threads
+    for f in (HP._geqr2_wide!, HP._geqr2_team!, HP._lu_wide_factor!, HP._l_panel!, HP._gemm_wide_slabs!, HP._gemm_wide_inner!, HP._gemm_2m_ifma!, HP._trsm_wide_ifma!, HP._gemm_wide_ifma!), m in methods(f)
+        @test !any(x -> occursin("Core.Box", string(x)), Base.uncompressed_ast(m).code)
+    end
+end

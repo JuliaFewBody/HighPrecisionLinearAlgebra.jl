@@ -141,8 +141,8 @@ end
 
 "Factor the sub-panel s1:s2 (rows from s1 on) with partial pivoting."
 function _lu_wide_factor!(w::_LuWide{D}, ipiv, s1::Int, s2::Int) where {D}
-    sw = s2 - s1 + 1; gr = (s1-1)>>3+1:cld(w.m, 8); nt = clamp(length(gr) ÷ 4, 1, Threads.nthreads())
-    parts = collect(Iterators.partition(gr, cld(length(gr), nt))); nt = length(parts)
+    sw = s2 - s1 + 1; gr = (s1-1)>>3+1:cld(w.m, 8)
+    parts = collect(Iterators.partition(gr, cld(length(gr), clamp(length(gr) ÷ 4, 1, Threads.nthreads())))); nt = length(parts)      # (assigned once: the closures use it)
     res = fill((0, -1.0), nt); ok = Ref(true)
     function step!(c)                                                # the last task to arrive
         c > sw && return nothing

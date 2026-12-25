@@ -308,10 +308,10 @@ Base.@propagate_inbounds _lsize(A::_Lanes{T}, i, j) where {T<:WideFloat} = (z = 
 Partial pivoting on |Re| + |Im| in the columns cs (≤ 8, first at a multiple of 8, plus 1). With enough rows a team of tasks splits them and meets
 once per column; the last task to arrive exchanges the rows. The operations are the same.
 """
-function _l_panel!(A::_Lanes{T}, cs, ipiv::Vector{Int}, nt::Int=clamp((_lblockcount(A) - (first(cs) - 1) >> 3) ÷ _clu_team(T), 1, Threads.nthreads())) where {T<:_LReal}
-    first(cs) > A.m && return 0
-    bs = (first(cs) - 1) >> 3 + 1:_lblockcount(A); cs = first(cs):min(last(cs), A.m)
-    parts = collect(Iterators.partition(bs, cld(length(bs), nt))); nt = length(parts)
+function _l_panel!(A::_Lanes{T}, cs0, ipiv::Vector{Int}, team::Int=clamp((_lblockcount(A) - (first(cs0) - 1) >> 3) ÷ _clu_team(T), 1, Threads.nthreads())) where {T<:_LReal}
+    first(cs0) > A.m && return 0
+    bs = (first(cs0) - 1) >> 3 + 1:_lblockcount(A); cs = first(cs0):min(last(cs0), A.m)
+    parts = collect(Iterators.partition(bs, cld(length(bs), team))); nt = length(parts)
     z = @inbounds _lsize(A, first(cs), first(cs)); big = fill(z, nt); at = zeros(Int, nt)
     d = Ref(zero(Complex{T})); u = Vector{Complex{T}}(undef, length(cs)); info = Ref(0)
     function pivot!(q)                                               # the largest element of column q and the exchange

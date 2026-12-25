@@ -426,7 +426,7 @@ end
 
 function _lu_solve_lower!(B::AbstractMatrix{T}, LU::AbstractMatrix{T}) where {T}
     n = size(LU, 1); M = size(B, 2); leaf = _trsm_leaf(T, M)
-    e = _LU_SOLVE_ROWS[] && M > 1 && n > 1 && (T === BigFloat || T <: MultiFloat{Float64}) &&
+    e = _LU_SOLVE_ROWS[] && M > 1 && n > 1 && (T === BigFloat || T <: Union{MultiFloat{Float64},WideFloat}) &&
         (!_LU_SOLVE_SCALE_GATE[] || _trsm_lower_ozaki(B, LU, leaf)) ? _lu_row_expos(LU) : nothing
     e === nothing && return trsm_lower_unit!(B, LU; leaf)
     prec = T === BigFloat ? _prec(LU) : 0
@@ -457,11 +457,13 @@ const _LU_SOLVE_SCALE_GATE = Ref(true)
 
 _lu_expo(x::BigFloat) = iszero(x) || !isfinite(x) ? nothing : exponent(x)
 _lu_expo(x::MultiFloat) = (x0 = x._limbs[1]; iszero(x0) || !isfinite(x0) ? nothing : exponent(x0))
+_lu_expo(x::WideFloat) = iszero(x) || !isfinite(x) ? nothing : exponent(x)
 _lu_expo(x) = nothing
 _lu_scaled(x::BigFloat, e, prec) = (z = BigFloat(; precision=prec); mpfr_mul_2si!(z, x, e); z)
 _lu_scaled(x::MultiFloat{Float64,N}, e, prec) where {N} = MultiFloat{Float64,N}(ntuple(l -> ldexp(x._limbs[l], e), Val(N)))
 _lu_scale!(x::BigFloat, e) = (mpfr_mul_2si!(x, x, e); x)
-_lu_scale!(x::MultiFloat, e) = _lu_scaled(x, e, 0)
+_lu_scaled(x::WideFloat, e, prec) = ldexp(x, e)
+_lu_scale!(x::Union{MultiFloat,WideFloat}, e) = _lu_scaled(x, e, 0)
 
 "Exponents e_j of the column maxima of U (upper triangle), or nothing when D = I is kept (small spread, zero or non-finite column, far exponents)."
 function _lu_col_expos(U::AbstractMatrix)
@@ -482,7 +484,7 @@ end
 
 function _trsm_upper_scaled!(B::AbstractMatrix{T}, U::AbstractMatrix{T}, leaf::Int) where {T}
     n = size(U, 1); M = size(B, 2)
-    e = _LU_SOLVE_SCALE[] && M > 1 && n > 1 && (T === BigFloat || T <: MultiFloat{Float64}) &&
+    e = _LU_SOLVE_SCALE[] && M > 1 && n > 1 && (T === BigFloat || T <: Union{MultiFloat{Float64},WideFloat}) &&
         (!_LU_SOLVE_SCALE_GATE[] || _trsm_upper_ozaki(B, U, leaf)) ? _lu_col_expos(U) : nothing
     e === nothing && return _trsm_upper!(B, U, leaf)
     prec = T === BigFloat ? _prec(U) : 0
@@ -511,6 +513,7 @@ _trsm_lower_ozaki(B::AbstractMatrix, L::AbstractMatrix, leaf::Int) = _trsm_ozaki
 
 function _trsm_ozaki(B::AbstractMatrix, Tm::AbstractMatrix, leaf::Int, upper::Bool)
     lo = hi = size(Tm, 1); M = size(B, 2)
+    _wide_tri(B) && return true
     while true
         for s in (lo, hi)                          # upper: B1 -= U12 B2 (s ÷ 2 rows); lower: B2 -= L21 B1 (s - s ÷ 2 rows)
             (_trsm_res_use(B, s) || s > leaf && (upper ? _gemm_ozaki(Tm, s ÷ 2, M, s - s ÷ 2) :
@@ -542,6 +545,7 @@ function trsm_lower_unit!(B::AbstractMatrix{T}, L::AbstractMatrix{T}; leaf::Int=
     leaf == 0 && (leaf = _trsm_leaf(T, size(B, 2)))
     n = _trsm_check(B, L, leaf)
     n == 0 && return B
+    !drops && _wide_tri(B) && (_trsm_rec!(B, _Triangle(L, false, true), 1, n, _WIDE_LEAF[]); return B)
     _trsm_res_use(B, n) && !(drops && _trsm_res_drops(B, false)) && return _trsm_res!(B, L, false, leaf)     # many columns: residue form (trsm_res.jl)
     if n <= leaf
         f = cols -> _fwd_unit!(B, L, cols)
@@ -591,6 +595,7 @@ end
 function _trsm_upper!(B::AbstractMatrix{T}, U::AbstractMatrix{T}, leaf::Int) where {T}
     n = size(U, 1)
     n == 0 && return B
+    _wide_tri(B) && (_trsm_rec!(view(B, n:-1:1, :), _Triangle(U, true, false), 1, n, _WIDE_LEAF[]); return B)
     _trsm_res_use(B, n) && return _trsm_res!(B, U, true, leaf)      # many columns: residue form (trsm_res.jl)
     if n <= leaf
         f = cols -> _bwd_upper!(B, U, cols)
