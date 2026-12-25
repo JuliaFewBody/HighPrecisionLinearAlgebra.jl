@@ -125,9 +125,27 @@ end
     setprecision(BigFloat, 256) do
         for k in (20, 53, 60, 104, 120), M in (100, 200)
             G = randn(MersenneTwister(M), M, M); S = [i == j ? T(1.0) : T(G[i, j] + G[j, i]) * T(2.0)^-k for i in 1:M, j in 1:M]
-            A = fresh(S); @test _wide_chol!(A)
             e(x) = x isa MultiFloat ? sum(BigFloat, x._limbs) : BigFloat(x)
-            L = tril(e.(A)); @test all(>(0), diag(L)) && maximum(abs, L * L' - e.(S)) < 100 * big(2.0)^-HW._nbits(S)
+            for f! in (_wide_chol!, chol_lower_crt_left!)                                       # dgemm products, and the default (IFMA where there is one)
+                A = fresh(S); @test f!(A)
+                L = tril(e.(A)); @test all(>(0), diag(L)) && maximum(abs, L * L' - e.(S)) < 100 * big(2.0)^-HW._nbits(S)
+            end
+        end
+    end
+end
+
+# rows almost parallel, with elements of L just below 1: their top digit is 2^51
+@testset "wide: Cholesky with elements next to powers of 2, $T" for T in (Float64x4, Wide256, WideFloat{9}, Wide512, BigFloat)
+    setprecision(BigFloat, 256) do
+        for M in (100, 200), c in (1, 4, 0.75)
+            G = randn(MersenneTwister(M), M, M); u = c * (1 - big(2.0)^-70)
+            S = [T(u * (1 + big(2.0)^-90 * sum(G[i, l] * G[j, l] for l in 1:M))) for i in 1:M, j in 1:M]
+            for f! in (_wide_chol!, chol_lower_crt_left!)
+                A = fresh(S); @test f!(A)
+                setprecision(BigFloat, 1200) do
+                    L = tril(_exact.(A)); @test maximum(abs.(tril(L * L' - _exact.(S)))) < 20c * big(2.0)^-HW._nbits(S)
+                end
+            end
         end
     end
 end

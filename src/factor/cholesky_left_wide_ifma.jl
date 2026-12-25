@@ -57,7 +57,7 @@ end
 @inline _add_scaled(col::NTuple{L,_NT8}, r::_NT8, c::Ptr{UInt64}) where {L} =
     ntuple(k -> (@inline; _mlo(_mhi(col[k], r, _vb(unsafe_load(c, k + 1))), r, _vb(unsafe_load(c, k)))), Val(L))
 
-"The residues of eight numbers with the digits x (from -2^51 to 2^51 - 1), stored in the tiles of the factor."
+"The residues of eight numbers with the digits x (from -2^51 to 2^51 - 1, the top one to 2^51), stored in the tiles of the factor."
 @inline function _keep_residues!(F::_IfmaFactor, pb, x::NTuple{D,_WF}, g::Int, j::Int, wc::_WideIfma{D}) where {D}
     i = F.j0 + 8(g - 1); L = @inbounds F.LT[i>>4+1]; ld = 128 * size(L, 2); o = 8 * (i & 15) + 128 * (F.j0 + j - 1)
     y = ntuple(k -> (@inline; reinterpret(_WU, _digit_int(x[k]) + _WI(1 << 51)).data), Val(D)); nsub = wc.cp.nsub
@@ -66,7 +66,16 @@ end
         r = _vsub(_vredc52(lo, hi, p, _ld52(wc.ninv, m), nsub), _ld52(wc.bias, m))
         _vst(Ptr{UInt64}(pointer(L)) + o + ld * (m - 1), _vumin(r, _vadd(r, p)))
     end
+    any(x[D] == _WF(2.0^51)) && _add_top!(L, o, x[D] == _WF(2.0^51), wc)
     nothing
+end
+# Just below 1/2 the top digit is 2^51 (`_balance`), and 2^51 more does not fit in the 52 bits that the products read: 2^{52D} is missing in those rows
+@noinline function _add_top!(L, o::Int, top, wc::_WideIfma{D}) where {D}
+    ld = 128 * size(L, 2); ones = reinterpret(_WU, vifelse(top, _WI(-1), _WI(0))).data
+    GC.@preserve L @inbounds for m in eachindex(wc.p)
+        q = Ptr{UInt64}(pointer(L)) + o + ld * (m - 1); r = _vadd(_vld(q), _vand(ones, _ld52(wc.w, D, m)))
+        _vst(q, _vumin(r, _vsub(r, _ld52(wc.p, m))))
+    end
 end
 @generated function _digit_sums52(y::NTuple{D,_NT8}, w::Ptr{UInt64}) where {D}
     q = quote; Base.@_inline_meta; lo = _V0; hi = _V0; end
