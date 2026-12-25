@@ -215,9 +215,8 @@ end
         Y0 = BigFloat.(randn(n, 64))
         Yd = deepcopy(Y0); trsm_lower_ozaki!(Yd, L); Yp = deepcopy(Y0); trsm_lower_ozaki!(Yp, P)
         @test Yd == Yp
-        Yd = deepcopy(Y0); ad = @allocated trsm_lower_ozaki!(Yd, L)
-        Yp = deepcopy(Y0); ap = @allocated trsm_lower_ozaki!(Yp, P)
-        @test ap <= 2.5ad
+        bytes(M) = minimum((Y = deepcopy(Y0); @allocated trsm_lower_ozaki!(Y, M)) for _ in 1:4)      # (a collection may free the working memory)
+        @test bytes(P) <= 2.5bytes(L)
     end
 end
 
