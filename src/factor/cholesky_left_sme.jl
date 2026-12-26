@@ -31,7 +31,7 @@ end
 function _LeftSme(bits, nb, M; kres=nb)                   # kres: longest column block whose residues are made at once
     has_sme() || throw(ArgumentError("SME residue products are not available (see has_sme)"))   # also loads the kernel
     M < 2^22 || throw(ArgumentError("matrix too large for the SME path"))   # |Σ| < M·2^30 < 2^53 (`_umod`)
-    cp = _crt_params(bits, M; pbits=16); nm = length(cp.p); nt = Threads.nthreads()
+    cp = _crt_params(bits, M; pbits=16); nm = length(cp.p); nt = _nthreads()
     T = cld(M, _SME_MR); nbp = _SME_NR * cld(nb, _SME_NR)
     LB = Array{Int16,3}[]; cap = Int[]
     for β in 1:cld(T, _SL_TILES)
@@ -193,7 +193,7 @@ function _sl_packB!(bk, cs, ce, g0, kg, ka, kb, np)
             end
         end
     end
-    if np * kg >= 4096 && Threads.nthreads() > 1
+    if np * kg >= 4096 && _nthreads() > 1
         @sync for m in 1:nm; Threads.@spawn pack(m); end
     else
         foreach(pack, 1:nm)
@@ -266,7 +266,7 @@ columns of G than the CPU threads read, and reads residues of other columns than
 these lanes are multiplied by zero).
 """
 function _sl_loop!(A, eL, bk::_LeftSme, nb, sw, done, times)
-    M = size(A, 1); nt = Threads.nthreads()
+    M = size(A, 1); nt = _nthreads()
     panels = [(k1, min(k1 + nb - 1, M)) for k1 in done+1:nb:M]
     done > 0 && pushfirst!(panels, (1, done))
     jobs = bk.jobs; pend = Ref(false)                          # pend: a batch with `jobs` is running

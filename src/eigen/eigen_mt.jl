@@ -20,7 +20,7 @@ const _MT_MIN_WORK = 20_000
 function lmulQ_mt!(Q::EigenQ, B::StridedMatrix)
     m, n = size(B)
     size(Q, 1) == m || throw(DimensionMismatch("Q and B do not match"))
-    nt = Threads.nthreads()
+    nt = _nthreads()
     @inbounds for k = length(Q.τ):-1:1
         if Q.uplo == 'L'
             h = view(Q.factors, (k + 1):m, k); rows = (k + 1):m; ih = 1
@@ -32,7 +32,7 @@ function lmulQ_mt!(Q::EigenQ, B::StridedMatrix)
         if nt == 1 || length(rows) * n < _MT_MIN_WORK
             for j = 1:n; _applyH_col!(B, h, τ, rows, j); end
         else
-            Threads.@threads for j = 1:n; _applyH_col!(B, h, τ, rows, j); end
+            @_threads for j = 1:n; _applyH_col!(B, h, τ, rows, j); end
         end
         h[ih] = tmp
     end
@@ -63,14 +63,14 @@ Base.length(r::RotLog) = length(r.idx)
 Base.empty!(r::RotLog) = (empty!(r.c); empty!(r.s); empty!(r.idx); r)
 
 "Apply the recorded rotations to V, parallel over row blocks."
-function apply_rots!(V::Matrix, r::RotLog; nt::Int=Threads.nthreads())
+function apply_rots!(V::Matrix, r::RotLog; nt::Int=_nthreads())
     nrow = size(V, 1)
     (nrow == 0 || length(r) == 0) && return V
     if nt == 1 || nrow * length(r) < _MT_MIN_WORK
         _rot_rows!(V, r, 1:nrow)
     else
         chunk = cld(nrow, min(nt, nrow))
-        Threads.@threads for lo in 1:chunk:nrow
+        @_threads for lo in 1:chunk:nrow
             _rot_rows!(V, r, lo:min(lo + chunk - 1, nrow))
         end
     end
@@ -167,7 +167,7 @@ function symtri_mt!(A::Symmetric{T}) where {T<:Real}
     n = LinearAlgebra.checksquare(AS)
     τ = zeros(T, max(n - 1, 0))
     u = Vector{T}(undef, n)
-    nt = Threads.nthreads()
+    nt = _nthreads()
     @inbounds for k = 1:(n - 2)
         nk = n - k
         x = view(AS, 1:nk, nk + 1)
@@ -180,7 +180,7 @@ function symtri_mt!(A::Symmetric{T}) where {T<:Real}
         if nt == 1 || nk * nk < _MT_MIN_WORK
             for j = 1:nk; _rank2_col!(AS, x, ũ, ξ, j); end
         else
-            Threads.@threads :dynamic for j = 1:nk; _rank2_col!(AS, x, ũ, ξ, j); end
+            @_threads for j = 1:nk; _rank2_col!(AS, x, ũ, ξ, j); end
         end
         x[end] = tmp
     end

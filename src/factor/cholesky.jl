@@ -8,10 +8,10 @@ function chol_lower!(A::AbstractMatrix{T}) where {T}
     M = LinearAlgebra.checksquare(A)
     @inbounds for k in 1:M
         _chol_pivot!(A, k, M) || return false
-        if Threads.nthreads() == 1 || (M - k)^2 < _MIN_WORK
+        if _nthreads() == 1 || (M - k)^2 < _MIN_WORK
             for j in k+1:M; _chol_upd!(A, j, k, M); end
         else
-            Threads.@threads for j in k+1:M; _chol_upd!(A, j, k, M); end
+            @_threads for j in k+1:M; _chol_upd!(A, j, k, M); end
         end
     end
     true
@@ -55,18 +55,18 @@ end
 end
 
 """
-    chol_lower_persist!(A; nt=Threads.nthreads(), spinlimit=4096) -> Bool
+    chol_lower_persist!(A; nt=_nthreads(), spinlimit=4096) -> Bool
 
 Same result as `chol_lower!` (bit-identical) using persistent tasks and a barrier.
 """
-function chol_lower_persist!(A::AbstractMatrix{T}; nt::Int=Threads.nthreads(), spinlimit::Int=4096) where {T}
+function chol_lower_persist!(A::AbstractMatrix{T}; nt::Int=_nthreads(), spinlimit::Int=4096) where {T}
     _bf_outer(A) && return _bf_entry(() -> chol_lower_persist!(A; nt, spinlimit), A)
     M = LinearAlgebra.checksquare(A)
-    nt = clamp(nt, 1, Threads.nthreads())
+    nt = clamp(nt, 1, _nthreads())
     nt == 1 && return chol_lower!(A)
     bar = _Barrier(nt); bad = Threads.Atomic{Bool}(false)
     @sync for t in 1:nt
-        Threads.@spawn _persist_worker!(A, M, t, nt, bar, bad, spinlimit)
+        @_spawn _persist_worker!(A, M, t, nt, bar, bad, spinlimit)
     end
     !bad[]
 end
@@ -110,9 +110,9 @@ The largest `_fincode` in the lower triangle of A, rows r0:M of columns j1:j2: 0
 function _lower_code(A::AbstractMatrix, r0::Int=1, j1::Int=1, j2::Int=size(A, 1))
     M = size(A, 1)
     col(j) = maximum(i -> _fincode(_el(A, i, j)), max(j, r0):M; init=0)
-    (Threads.nthreads() == 1 || M < 256) && return maximum(col, j1:j2; init=0)
+    (_nthreads() == 1 || M < 256) && return maximum(col, j1:j2; init=0)
     c = Threads.Atomic{Int}(0)
-    Threads.@threads for j in j1:j2
+    @_threads for j in j1:j2
         c[] < 2 && Threads.atomic_max!(c, col(j))
     end
     c[]

@@ -105,7 +105,7 @@ function _slices!(F, e, get::G, rows, K, sp::_SliceParams, rts; rev::Bool=false,
     n == 0 && return nothing
     v = Val(get(first(rows), 1) isa MultiFloat)
     @sync for (slot, rr) in enumerate(Iterators.partition(rows, cld(length(rows), n)))
-        Threads.@spawn _slice_rows!(F, e, get, rr, K, sp, rts[slot], v, false, rev; neg)
+        @_spawn _slice_rows!(F, e, get, rr, K, sp, rts[slot], v, false, rev; neg)
     end
     nothing
 end
@@ -143,7 +143,7 @@ function _top_slice(P::Vector{Int16}, np::Int, s::Int, len::Int, rev::Bool)
     for a in s:-1:1
         σ = rev ? s - a : a - 1
         found = Threads.Atomic{Bool}(false)
-        Threads.@threads for p in 0:np-1
+        @_threads for p in 0:np-1
             found[] && continue
             o = (p * s + σ) * len
             nz = false
@@ -185,8 +185,8 @@ function _sme_slices!(P::Vector{Int16}, e::AbstractVector{Int}, get::G, n::Int, 
     np == 0 && return P
     v = Val(get(1, 1) isa MultiFloat)
     next = Threads.Atomic{Int}(0)
-    @sync for _ in 1:min(Threads.nthreads(), np)
-        Threads.@spawn begin
+    @sync for _ in 1:min(_nthreads(), np)
+        @_spawn begin
             F = Matrix{Float64}(undef, sp.s * K, w); rt = _ResTmp(sp, K)
             while (pnl = Threads.atomic_add!(next, 1)) < np
                 i0 = pnl * w; nr = min(w, n - i0)

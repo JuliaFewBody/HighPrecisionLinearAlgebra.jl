@@ -71,7 +71,7 @@ _crt_keep_rows!(A, r0, c, nr, from) = (for i in 1:nr; _crt_keep!(_el(A, r0 + i, 
 function _crt_init!(C)
     from = _CRT_FROM[]
     from === nothing && return C
-    Threads.@threads for j in axes(C, 2)
+    @_threads for j in axes(C, 2)
         for i in axes(C, 1); _crt_keep!(_el(C, i, j), from, i, j); end
     end
     C

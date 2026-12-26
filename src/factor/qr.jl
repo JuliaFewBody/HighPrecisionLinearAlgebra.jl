@@ -206,7 +206,7 @@ the update. The recursive `_geqrt3!` did these with small products: 2026-12-12 1
 """
 function _geqr2_team!(A::AbstractMatrix{E}, Tm::AbstractMatrix{E}) where {E}
     m, n = size(A)
-    rng = collect(Iterators.partition(1:m, cld(m, clamp(m * n ÷ _lu_work_unit(A), 1, Threads.nthreads())))); nt = length(rng)      # (assigned once: the closures use it)
+    rng = collect(Iterators.partition(1:m, cld(m, clamp(m * n ÷ _lu_work_unit(A), 1, _nthreads())))); nt = length(rng)      # (assigned once: the closures use it)
     ss = zeros(E, nt); w = zeros(E, n, nt); u = zeros(E, n, nt)       # partial sums of each task
     W = zeros(E, n); U = zeros(E, n); τs = zeros(E, n); st = Ref((zero(E), true))
     function step1!(j)                                                # the reflector of column j
@@ -283,7 +283,7 @@ function _team_phases(chunk!, serial!, nph::Int, nt::Int)
     elseif !_HELP_FIRST[]
         bar = _Barrier(nt)
         @sync for t in 1:nt
-            Threads.@spawn for k in 0:nph-1; chunk!(k, t); _lu_bwait(() -> serial!(k), bar); end
+            @_spawn for k in 0:nph-1; chunk!(k, t); _lu_bwait(() -> serial!(k), bar); end
         end
     else
         tot = nph * nt
@@ -314,7 +314,7 @@ function _team_phases(chunk!, serial!, nph::Int, nt::Int)
                 end
             end
         end
-        for _ in 2:nt; Threads.@spawn help(); end
+        for _ in 2:nt; @_spawn help(); end
         for k in 0:nph-1
             while (c = claim()) > 0; go(c); end
             while done[] < tick[] || (err[] == 0 && done[] < (k + 1) * nt)
@@ -334,7 +334,7 @@ its own BigFloats); the reflector's scalars as in `_larfg!`.
 """
 function _geqr2_team!(A::AbstractMatrix{BigFloat}, Tm::AbstractMatrix{BigFloat})
     m, n = size(A); pr = _prec(A)
-    rng = collect(Iterators.partition(1:m, cld(m, clamp(m * n ÷ _lu_work_unit(A), 1, Threads.nthreads())))); nt = length(rng)      # (assigned once: the closures use it)
+    rng = collect(Iterators.partition(1:m, cld(m, clamp(m * n ÷ _lu_work_unit(A), 1, _nthreads())))); nt = length(rng)      # (assigned once: the closures use it)
     nb() = BigFloat(0; precision=pr)
     z0 = nb()
     ss = [nb() for _ in 1:nt]; w = [nb() for _ in 1:n, _ in 1:nt]; u = [nb() for _ in 1:n, _ in 1:nt]
@@ -556,14 +556,14 @@ function qr_mulQ!(B::AbstractMatrix{E}, A::AbstractMatrix{E}, Tm::AbstractMatrix
     tj(k1) = (k2 = min(k1 + K - 1, k); w = k2 - k1 + 1;
               w <= nb ? view(Tm, 1:w, k1:k2) : _qr_tjoin(view(A, k1:m, k1:k2), Tm, k1, nb))
     # the joined T of up to nt blocks at a time, in parallel (each depends on A and Tm only; the same values)
-    nt = _QR_TJOIN_PAR[] && K > nb ? Threads.nthreads() : 1
+    nt = _QR_TJOIN_PAR[] && K > nb ? _nthreads() : 1
     Tbs = Vector{Any}(undef, length(order))
     for (i, k1) in enumerate(order)
         k2 = min(k1 + K - 1, k); w = k2 - k1 + 1
         P = view(A, k1:m, k1:k2)
         if nt > 1 && !isassigned(Tbs, i)
             js = i:min(i + nt - 1, length(order))
-            @sync for j in js; Threads.@spawn (Tbs[j] = tj(order[j])); end
+            @sync for j in js; @_spawn (Tbs[j] = tj(order[j])); end
         end
         Tb = nt > 1 ? Tbs[i] : tj(k1)
         nt > 1 && (Tbs[i] = nothing)                          # (free it)

@@ -12,7 +12,7 @@ function _recon_blocks!(f::F, tmps, M1::Int, nc::Int) where {F}
     nrj = cld(M1, _CRT_RB); njobs = nc * nrj
     next = Threads.Atomic{Int}(1)
     @sync for slot in 1:min(length(tmps), njobs)
-        Threads.@spawn begin
+        @_spawn begin
             tmp = tmps[slot]
             while (q = Threads.atomic_add!(next, 1)) <= njobs
                 j = (q - 1) ÷ nrj + 1; i1 = ((q - 1) % nrj) * _CRT_RB + 1
@@ -32,10 +32,10 @@ _allfinite(A::AbstractMatrix) = _all_of(_isfin, A)
 
 "Whether f holds for every element of A, threaded over columns for large arrays."
 function _all_of(f, A::AbstractMatrix)
-    n = size(A, 2); nt = Threads.nthreads()
+    n = size(A, 2); nt = _nthreads()
     (nt == 1 || length(A) < 1 << 16) && return all(f, A)
     ok = Threads.Atomic{Bool}(true)
-    Threads.@threads for j in 1:n
+    @_threads for j in 1:n
         ok[] || continue
         all(f, view(A, :, j)) || (ok[] = false)
     end
@@ -107,7 +107,7 @@ function gemm_ozaki!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::AbstractMatr
     backend === :blas || throw(ArgumentError("unknown backend $backend"))
     bits = _nbits(C)
     _wide_gemm(C, bits) && return _gemm_ozaki_wide!(C, A, B, sub, wc, times)
-    cp, offA, offB = _crt_offsets(_input_bits(A, B, bits, K), K); nm = length(cp.p); nt = Threads.nthreads()
+    cp, offA, offB = _crt_offsets(_input_bits(A, B, bits, K), K); nm = length(cp.p); nt = _nthreads()
     rts = [_ResTmp(cp, K) for _ in 1:nt]; tmps = [_CrtTmp(cp, bits) for _ in 1:nt]
     wc = min(wc, N)
     FA = _calloc_array(Float64, K, M1, nm); FB = _calloc_array(Float64, K, wc, nm); G = _calloc_array(Float64, M1, wc, nm)
@@ -134,7 +134,7 @@ function gemm_ozaki!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::AbstractMatr
                 end
                 _timed(times, :products) do
                     @sync for m in 1:nm, rb in rbs
-                        Threads.@spawn _residue_gemm!(view(G, rb, 1:nc, m), view(FA, :, rb, m), view(FB, :, 1:nc, m))
+                        @_spawn _residue_gemm!(view(G, rb, 1:nc, m), view(FA, :, rb, m), view(FB, :, 1:nc, m))
                     end
                 end
                 _timed(times, :reconstruction) do
@@ -236,7 +236,7 @@ function _gemm_ozaki_sme_rows!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::Ab
     M1, K = size(A); N = size(B, 2)
     K < 2^22 || throw(ArgumentError("inner length $K too long for the SME path"))   # |Σ| < K·2^30 < 2^53 (exact in Float64)
     bits = _nbits(C); cp, offA, offB = _crt_offsets(ibits, K; pbits=16); nm = length(cp.p)  # ibits: `_input_bits`
-    tmps = [_CrtTmp(cp, bits) for _ in 1:Threads.nthreads()]
+    tmps = [_CrtTmp(cp, bits) for _ in 1:_nthreads()]
     kg = cld(K, 4); mp = cld(M1, _SME_MR); astride = kg * 4_SME_MR; bstride = kg * 4_SME_NR
     w = _sme_wc(wc, M1, N, nm); j0s = 1:w:N; nb = length(j0s); ncol(b) = min(w, N - j0s[b] + 1)
     na = M1 >= 1536 ? 4 : 1                                # A's residues in steps: 1–4% faster at M = 2000, slower when small
@@ -276,11 +276,11 @@ function _gemm_ozaki_sme_rows!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::Ab
     end
     function prep!(s)
         _, a, bs = steps[s]
-        if a > 0 && !isempty(bs) && length(pas[a]) < Threads.nthreads()
+        if a > 0 && !isempty(bs) && length(pas[a]) < _nthreads()
             # few panels of A (small products) leave threads idle: A's and B's residues at the same time
             @sync begin
-                Threads.@spawn resA(a)
-                for b in bs; Threads.@spawn resB(b); end
+                @_spawn resA(a)
+                for b in bs; @_spawn resB(b); end
             end
         else
             a > 0 && resA(a)
@@ -329,7 +329,7 @@ About 2.5 times fewer primes than the dgemm path (52 against about 21 bits each)
 function _gemm_ozaki_ifma!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::AbstractMatrix{T}, sub::Bool, wc::Int, times=nothing) where {T}
     M1, K = size(A); N = size(B, 2)
     bits = _nbits(C); ib = _input_bits(A, B, bits, K); hi = max(ib...)     # primes by the input bits (`_crt_offsets`)
-    cp = _ifma_params(hi, K; lo=min(ib...)); offA = hi - ib[1]; offB = hi - ib[2]; nm = length(cp.p); nt = Threads.nthreads()
+    cp = _ifma_params(hi, K; lo=min(ib...)); offA = hi - ib[1]; offB = hi - ib[2]; nm = length(cp.p); nt = _nthreads()
     nT = cld(M1, 16); w = min(6cld(wc, 6), 6cld(N, 6)); nct = w ÷ 6
     v = Val(A[1, 1] isa MultiFloat)
     AT = [zeros(UInt64, 16, K, nm) for _ in 1:nT]; BT = [zeros(UInt64, 16, K, nm) for _ in 1:cld(w, 16)]
@@ -351,7 +351,7 @@ function _gemm_ozaki_ifma!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::Abstra
                 for t in BT; fill!(t, 0); end
                 _ifma_res!((; LT=BT), Bv, 1, 1:K, nz(eB), cp)
                 @sync for m in 1:nm                            # pack B; reconstruction subtracts, so negate unless sub
-                    Threads.@spawn begin
+                    @_spawn begin
                         P = Bp[m]; p = cp.p[m]
                         @inbounds for jt in 1:nct, jj in 1:6
                             c = 6(jt - 1) + jj; o = jj + 6K * (jt - 1)
@@ -370,7 +370,7 @@ function _gemm_ozaki_ifma!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::Abstra
             end
             _timed(times, :products) do
                 @sync for m in 1:nm, ch in chunks
-                    Threads.@spawn _ifma_gemm_chunk!(Gl, Gh, AT, Bp[m], m, ch, K, nct, kc, km, cp)
+                    @_spawn _ifma_gemm_chunk!(Gl, Gh, AT, Bp[m], m, ch, K, nct, kc, km, cp)
                 end
             end
             _timed(times, :reconstruction) do
@@ -430,7 +430,7 @@ function gemm_ozaki1!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::AbstractMat
     wc > 0 || throw(ArgumentError("wc = $wc: the column block must be positive"))
     (M1 == 0 || N == 0 || K == 0) && return C
     _allfinite(A) && _allfinite(B) || return gemm_mt!(C, A, B; sub)     # NaN and ±Inf propagate (see gemm_ozaki!)
-    bits = _nbits(C); nt = Threads.nthreads()
+    bits = _nbits(C); nt = _nthreads()
     # SME needs K·s < 2^22 (s slices of 16 bits): longer products go to :blas (2026-12-12 review)
     backend === :auto && (backend = has_sme() && K * _SliceParams(bits, K; β=16, exact).s < 2^22 ? :sme : :blas)
     if backend === :sme
@@ -456,7 +456,7 @@ function gemm_ozaki1!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::AbstractMat
                 _timed(times, :products) do
                     @sync for d in 2:sp.dmax, rb in rbs
                         a0 = _alo(sp, d); n = _npairs(sp, d); b0 = s - (d - a0)    # stacked index of b = d − a0 in FB
-                        Threads.@spawn BLAS.gemm!('T', 'N', 1.0, view(FA, a0*K-K+1:(a0+n-1)*K, rb), view(FB, b0*K+1:(b0+n)*K, 1:nc),
+                        @_spawn BLAS.gemm!('T', 'N', 1.0, view(FA, a0*K-K+1:(a0+n-1)*K, rb), view(FB, b0*K+1:(b0+n)*K, 1:nc),
                                                   0.0, view(S, rb, 1:nc, d - 1))
                     end
                 end
@@ -482,7 +482,7 @@ function _gemm_ozaki1_sme!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::Abstra
     M1, K = size(A); N = size(B, 2); s = sp.s; nd = sp.dmax - 1
     K * s < 2^22 || throw(ArgumentError("inner length $K too long for the SME path"))
     bits = _nbits(C)
-    tmps = [_CrtTmp(0, sp.nq, bits) for _ in 1:Threads.nthreads()]
+    tmps = [_CrtTmp(0, sp.nq, bits) for _ in 1:_nthreads()]
     kg = cld(K, 4); mp = cld(M1, _SME_MR)
     w = _sme_wc(wc, M1, N, nd); j0s = 1:w:N; ncol(b) = min(w, N - j0s[b] + 1)
     PA = Vector{Int16}(undef, mp * s * kg * 4_SME_MR)
@@ -544,7 +544,7 @@ function gemm_mt!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::AbstractMatrix{
     C isa PackedMatrix && throw(ArgumentError(   # getindex returns copies: nothing would be written
         "gemm_mt!: C must be a dense matrix or a view of one, not $(nameof(typeof(C)))"))
     _check_dense_out(C)
-    nt = Threads.nthreads()
+    nt = _nthreads()
     if nt == 1 || M1 * N * K < _MIN_WORK
         _gemm_cols!(C, A, B, 1:N, sub)
     elseif N >= nt
@@ -555,7 +555,7 @@ function gemm_mt!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::AbstractMatrix{
         parts = collect(Iterators.partition(1:K, cld(K, nt)))
         Ps = [_zeros_like(C, M1, N) for _ in parts]
         @sync for (q, ks) in enumerate(parts)
-            Threads.@spawn _gemm_cols!(Ps[q], view(A, :, ks), view(B, ks, :), 1:N, false)
+            @_spawn _gemm_cols!(Ps[q], view(A, :, ks), view(B, ks, :), 1:N, false)
         end
         for P in Ps; _addto!(C, P, sub); end
     end
@@ -664,11 +664,11 @@ function _gemm_ozaki_sme_batch!(Cs, As, Bs, sub::Bool, times)
     # Primes common to all products, from the input bits of each (`_input_bits`): they cover the largest b_A + b_B, and
     # product s raises A's scales by hi − b_A and B's by hi − b_B (then its integers have at most B_hi + B_lo bits).
     ibs = Vector{Tuple{Int,Int}}(undef, n)                 # one task per product: threaded scans of small matrices cost more
-    Threads.@threads for s in 1:n; ibs[s] = _input_bits(As[s], Bs[s], bits, K; threaded=false); end
+    @_threads for s in 1:n; ibs[s] = _input_bits(As[s], Bs[s], bits, K; threaded=false); end
     hi = maximum(max(ib...) for ib in ibs); lo = min(hi, maximum(sum(ib) for ib in ibs) - hi)
     cp = _crt_params(hi, K; pbits=16, lo); nm = length(cp.p)
     offA = [hi - ib[1] for ib in ibs]; offB = [hi - ib[2] for ib in ibs]
-    tmps = [_CrtTmp(cp, bits) for _ in 1:Threads.nthreads()]
+    tmps = [_CrtTmp(cp, bits) for _ in 1:_nthreads()]
     kg = cld(K, 4); mp = cld(M1, _SME_MR); np = cld(N, _SME_NR); astride = kg * 4_SME_MR; bstride = kg * 4_SME_NR
     eAs = [zeros(Int, M1) for _ in 1:n]; eBs = [zeros(Int, N) for _ in 1:n]
     PA = [[_calloc_array(Int16, mp * astride) for _ in 1:nm] for _ in 1:2]
@@ -683,7 +683,7 @@ function _gemm_ozaki_sme_batch!(Cs, As, Bs, sub::Bool, times)
         A = As[s]; B = Bs[s]; u = buf(s)
         try
             @sync begin
-                Threads.@spawn _sme_residues!(PA[u], eAs[s], (i, k) -> _el(A, i, k), M1, K, cp, _SME_MR; eoff=offA[s])
+                @_spawn _sme_residues!(PA[u], eAs[s], (i, k) -> _el(A, i, k), M1, K, cp, _SME_MR; eoff=offA[s])
                 _sme_residues!(PB[u], eBs[s], (j, k) -> _el(B, k, j), N, K, cp, _SME_NR; sg=sub ? 1.0 : -1.0, eoff=offB[s])
             end
         finally

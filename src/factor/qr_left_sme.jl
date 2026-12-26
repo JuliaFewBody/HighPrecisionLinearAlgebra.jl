@@ -107,7 +107,7 @@ end
 function _QrLeft(bits::Int, nb::Int, m::Int, k::Int)
     has_sme() || throw(ArgumentError("SME residue products are not available (see has_sme)"))   # also loads the kernel
     m < 2^22 || throw(ArgumentError("matrix too large for the SME path"))         # |Σ| < m·2^30 < 2^53 (`_umod`)
-    cp = _crt_params(bits, m; pbits=16); nm = length(cp.p); nt = Threads.nthreads()
+    cp = _crt_params(bits, m; pbits=16); nm = length(cp.p); nt = _nthreads()
     nbp = _SME_NR * cld(nb, _SME_NR)
     Bp = [_calloc_array(Int16, nbp * 4(cld(m, 4) + 1)) for _ in 1:nm]
     rts = [_ResTmp(cp, _QR_KRES) for _ in 1:nt]
@@ -310,7 +310,7 @@ _qr_zero!(X::AbstractMatrix{T}, r::Int, w::Int, z::T) where {T} = _qr_zero!(X, 1
 
 function _qr_zero!(X::AbstractMatrix{T}, rows::UnitRange{Int}, w::Int, z::T) where {T}
     if T === BigFloat
-        Threads.@threads for q in 1:w
+        @_threads for q in 1:w
             for i in rows; mpfr_set!(X[i, q], z); end
         end
     else
@@ -389,7 +389,7 @@ const _QR_LATE_T = Ref(0.0)  # seconds task 1 (`bgT!`) sleeps before it starts (
 const _QR_LATE_REL = Ref(0.0)  # seconds the task of `_qr_release!` sleeps before it starts (tests: a late release)
 "One Julia thread (or `_QR_SEQ[]`): the residues and reconstructions run in order on the calling task, the background
 batches in one piece, and the reconstruction of a part right after its SME batch (nothing overlaps with one thread)."
-_qr_seq() = Threads.nthreads() == 1 || _QR_SEQ[]
+_qr_seq() = _nthreads() == 1 || _QR_SEQ[]
 const _QR_FUSE = Ref(true)  # with `_qr_seq()`: the next panel gets all earlier panels at once (false: as with the tasks; tests)
 
 """
@@ -437,7 +437,7 @@ function _qr_trmm_sub!(C::AbstractMatrix{T}, Z::AbstractMatrix{T}, Tp::AbstractM
     n = size(Tp, 1); M1 = size(C, 1)
     if T <: MultiFloat{Float64,2}
         f(rows) = _qr_trmm_rows!(view(C, rows, :), view(Z, rows, :), Tp)
-        M1 * n * n >= 2_MIN_WORK && M1 >= 2Threads.nthreads() ? _foreach_chunk(f, 1:M1) : f(1:M1)
+        M1 * n * n >= 2_MIN_WORK && M1 >= 2_nthreads() ? _foreach_chunk(f, 1:M1) : f(1:M1)
     else
         _gemm!(C, Z, _triu_copy(Tp); sub=true)
     end
@@ -510,7 +510,7 @@ function _qr_panel!(A::AbstractMatrix{T}, Tb::AbstractMatrix{T}, qk::_QrLeft, j1
             recon!(view(A, :, s1:s2), j1:m, ws, eV, fY)
         end
         _timed(times, :panel_geqrt) do
-            help = _PANEL_HELP[] && eltype(A) <: MultiFloat && Threads.nthreads() > 1
+            help = _PANEL_HELP[] && eltype(A) <: MultiFloat && _nthreads() > 1
             Base.ScopedValues.with(_CHUNK_SCOPE => help) do
                 _geqrt3!(view(A, s1:m, s1:s2), view(Tb, o+1:o+ws, o+1:o+ws), gws; leaf=_qr_leaf_left(eltype(A)))
             end
@@ -537,7 +537,7 @@ end
 "D[i, q] = S[q, i] (BigFloat: values set into D's own elements)."
 function _qr_copy_t!(D::AbstractMatrix{T}, S::AbstractMatrix{T}) where {T}
     if T === BigFloat
-        Threads.@threads for q in axes(D, 2)
+        @_threads for q in axes(D, 2)
             for i in axes(D, 1); mpfr_set!(D[i, q], S[q, i]); end
         end
     else

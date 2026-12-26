@@ -16,7 +16,7 @@ _cx_cols!(f::F, X, js) where {F} = @inbounds for j in js, i in axes(X, 1); X[i, 
 
 "[Re A, Im A]; `own`: with new BigFloat elements."
 function _cx_parts(A::AbstractMatrix{Complex{T}}; own::Bool=false) where {T}
-    M, N = size(A); R = Matrix{T}(undef, M, 2N); new(x) = own && T === BigFloat ? _bf_copy(x, precision(x)) : x
+    M, N = size(A); R = _tmp(T, M, 2N); new(x) = own && T === BigFloat ? _bf_copy(x, precision(x)) : x
     _par_rows(1:N, M) do js
         @inbounds for j in js, i in 1:M; z = A[i, j]; R[i, j] = new(real(z)); R[i, N+j] = new(imag(z)); end
     end
@@ -41,7 +41,7 @@ function _cx_apart(e::Matrix{Int}, dims::Int)
     end
     any(((x, y),) -> x != typemin(Int) && y != typemin(Int) && abs(x - y) > _CX_SPREAD, zip(a, b))
 end
-_cx_expos(X::Matrix) = _cx_setall!((i, j) -> (@inbounds _cx_expo(X[i, j])), Matrix{Int}(undef, size(X)))
+_cx_expos(X::Matrix) = _cx_setall!((i, j) -> (@inbounds _cx_expo(X[i, j])), _tmp(Int, size(X)...))
 
 """
 Exponents e_k of the rows of B, given by the exponents e of [Re B, Im B], when they spread over more than `_CX_BALANCE` bits,
@@ -78,7 +78,7 @@ function _cx_gemm!(C::Matrix{T}, A::Matrix{T}, B::Matrix{T}, sub::Bool) where {T
     elseif _2m_ok(T, _nbits(C)) && _allfinite(A) && _allfinite(B)
         _bf_inside(() -> _auto_backend() === :ifma ? _ifma_call(_gemm_2m_ifma!, C, A, B, sub) : _gemm_2m!(C, A, B, sub))
     else
-        B2 = _cx_setall!((k, j) -> (@inbounds k <= K ? B[k, j] : j <= N ? -B[k-K, N+j] : B[k-K, j-N]), Matrix{T}(undef, 2K, 2N))
+        B2 = _cx_setall!((k, j) -> (@inbounds k <= K ? B[k, j] : j <= N ? -B[k-K, N+j] : B[k-K, j-N]), _tmp(T, 2K, 2N))
         _bf_inside(() -> _gemm!(C, A, B2; sub))
     end
     C
@@ -91,7 +91,7 @@ function gemm_ozaki!(C::AbstractMatrix{Complex{T}}, A::AbstractMatrix{Complex{T}
     (M == 0 || N == 0 || K == 0) && return C
     _check_alias(C, A, B)
     _cx_small!(C, A, B, sub) && return C
-    _cx_unparts!(C, _cx_gemm!(_cx_parts(C; own=true), _cx_parts(A), _cx_parts(B), sub))
+    _with_tmp(() -> _cx_unparts!(C, _cx_gemm!(_cx_parts(C; own=true), _cx_parts(A), _cx_parts(B), sub)))
 end
 _gemm!(C::AbstractMatrix{Complex{T}}, A::AbstractMatrix{Complex{T}}, B::AbstractMatrix{Complex{T}}; sub::Bool=false) where {T<:_HPAnyReal} =
     gemm_ozaki!(C, A, B; sub)

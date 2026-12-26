@@ -62,7 +62,7 @@ _wide_gemm(C, bits::Int) = _WIDE_GEMM[] && eltype(C) <: _WideElem && _wide_size(
 
 _gemm_ozaki_wide!(C, A, B, sub::Bool, wc::Int, times) = _gemm_ozaki_wide!(C, A, B, sub, wc, times, Val(_WIDE_SIZES[_wide_size(_nbits(C))]))
 function _gemm_ozaki_wide!(C, A, B, sub::Bool, wc::Int, times, ::Val{D}) where {D}
-    M, K = size(A); N = size(B, 2); nt = Threads.nthreads(); from = _CRT_FROM[]
+    M, K = size(A); N = size(B, 2); nt = _nthreads(); from = _CRT_FROM[]
     Kp = max(K, 128)                                             # primes below 2^24 (`_WideCrt`)
     cp, offA, offB = _crt_offsets(_input_bits(A, B, _nbits(C), K), Kp); nm = length(cp.p)
     # inputs with few bits have raised scales (offA, offB) and Z is that much smaller: the columns start at its leading digits
@@ -85,7 +85,7 @@ function _gemm_ozaki_wide!(C, A, B, sub::Bool, wc::Int, times, ::Val{D}) where {
                 end
                 _timed(times, :products) do
                     @sync for m in 1:nm, rb in rbs
-                        Threads.@spawn _residue_gemm!(view(G, rb, 1:nc, m), view(FA, :, rb, m), view(FB, :, 1:nc, m))
+                        @_spawn _residue_gemm!(view(G, rb, 1:nc, m), view(FA, :, rb, m), view(FB, :, 1:nc, m))
                     end
                 end
                 _timed(times, :reconstruction) do; _wide_grecon!(C, G, eA, eB, j0, nc, sub, head, w, bufs, from); end

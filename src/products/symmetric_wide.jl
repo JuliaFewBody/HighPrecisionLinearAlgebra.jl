@@ -23,7 +23,7 @@ function symv!(y::AbstractVector{WideFloat{D}}, A::_WideMat{D}, x::AbstractVecto
     M = LinearAlgebra.checksquare(A)
     length(x) == M == length(y) || throw(DimensionMismatch("y has length $(length(y)), A is $M × $M, x has length $(length(x))"))
     f = js -> (for j in js; @inbounds y[j] = _wide_coldot(A, j, x, 1:M); end)
-    Threads.nthreads() == 1 || M * M < _MIN_WORK ? f(1:M) : _foreach_chunk(f, 1:M)
+    _nthreads() == 1 || M * M < _MIN_WORK ? f(1:M) : _foreach_chunk(f, 1:M)
     y
 end
 
@@ -51,8 +51,8 @@ function symv!(y::AbstractVector{WideFloat{D}}, A::WidePacked{D}, x::AbstractVec
     nb = min(_SYMV_NBLK, M); cuts = [_wsplit(1, M, M, nb, b) for b in 1:nb]
     parts = [zeros(T, c2 < c1 ? 0 : M - c1 + 1) for (c1, c2) in cuts]
     pf = _prefetch(A, [c1:c2 for (c1, c2) in cuts]); next = Threads.Atomic{Int}(1)
-    @sync for _ in 1:min(Threads.nthreads(), nb)
-        Threads.@spawn while (b = Threads.atomic_add!(next, 1)) <= nb
+    @sync for _ in 1:min(_nthreads(), nb)
+        @_spawn while (b = Threads.atomic_add!(next, 1)) <= nb
             _await(pf, b)
             _wide_symv_cols!(parts[b], A, x, cuts[b]...)
             _used!(pf)

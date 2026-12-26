@@ -214,7 +214,7 @@ function _gres!(F::AbstractArray{Float64,3}, e::AbstractVector{Int}, get::G, row
     n = min(length(rts), length(rows))
     n == 0 && return nothing
     @sync for (slot, rr) in enumerate(Iterators.partition(rows, cld(length(rows), n)))
-        Threads.@spawn _gres_rows!(F, e, get, rr, K, cp, rts[slot], Val(get(first(rows), 1) isa MultiFloat), fixed)
+        @_spawn _gres_rows!(F, e, get, rr, K, cp, rts[slot], Val(get(first(rows), 1) isa MultiFloat), fixed)
     end
     nothing
 end
@@ -291,7 +291,7 @@ function _needed_bits(get::G, n::Int, K::Int, v::Val, cap::Int; threaded::Bool=t
         Threads.atomic_max!(need, nb)
     end
     if threaded
-        Threads.@threads for i in 1:n; row(i); end
+        @_threads for i in 1:n; row(i); end
     else
         for i in 1:n; row(i); end
     end
@@ -327,7 +327,7 @@ _crt_offsets(ib::Tuple{Int,Int}, K::Int; pbits::Int=0) =
 "e[i] = row scale (`_row_scale`) + off for i ∈ rows (residues with `fixed=true` then use these scales)."
 function _row_scales!(e::AbstractVector{Int}, get::G, rows, K::Int, off::Int) where {G}
     v = Val(get(first(rows), 1) isa MultiFloat)
-    Threads.@threads for i in rows
+    @_threads for i in rows
         x = _row_scale(get, i, K, v); e[i] = x == typemin(Int) ? x : x + off
     end
     e

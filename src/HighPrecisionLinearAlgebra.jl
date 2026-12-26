@@ -84,6 +84,7 @@ include("factor/qr_wide.jl")
 include("factor/qr_left_sme.jl")
 include("factor/inverse.jl")
 include("factor/ldiv.jl")
+include("factor/batch.jl")
 # sparse: elimination of many sparse matrices with nonzeros at the same places
 include("sparse/plan.jl")
 include("sparse/kernels.jl")
@@ -106,6 +107,7 @@ export gemm_ozaki!, gemm_ozaki_batch!, gemm_ozaki1!, gemm_mt!, mul_ozaki, set_ma
 export eigen_mt, eigen_proj, xtHx_mt
 export lowest_eig_si, shifted_lower, shifted_lower!, add_lowrank_lower!
 export SymPacked, WidePacked, PackedMatrix, sympacked_elbytes, symv!, diagonal_scale!, fresh, release_task_refs, set_bigfloat_entry!
+export batch_map, lu_batch!
 export SparseElimination, eliminate, eliminate!, eliminate_mod, elimination_primes, result_positions, SparseSolver, sparse_solve
 export mpfr_ptr, mpfr_add!, mpfr_sub!, mpfr_mul!, mpfr_mul_si!, mpfr_mul_2si!, mpfr_set!, mpfr_powi!, mpfr_exp!, mpfr_div!,
        mpfr_neg!, mpfr_fma!, mpfr_sqrt!

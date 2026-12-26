@@ -17,7 +17,7 @@ struct _CrtWS
 end
 
 function _CrtWS(bits::Int, nb::Int, M::Int; wc::Int=128)
-    cp = _crt_params(bits, nb); nm = length(cp.p); nt = Threads.nthreads()
+    cp = _crt_params(bits, nb); nm = length(cp.p); nt = _nthreads()
     _CrtWS(cp, _calloc_array(Float64, nb, M, nm), _calloc_array(Float64, M, min(wc, M), nm), zeros(Int, M), min(wc, M), bits,
            [_CrtTmp(cp, bits) for _ in 1:nt], [_ResTmp(cp, nb) for _ in 1:nt])
 end
@@ -37,18 +37,18 @@ function _ozaki_syrk!(A::AbstractMatrix, lo::Int, w::Int, P::UnitRange{Int}, ws:
     todo = rl - 1 <= w ? (1:Mr) : [1:w; rl:Mr]               # rows w+1:rl−1 are not updated and not needed
     _gres!(ws.F, ws.e, (i, k) -> _el(A, c0 + i, P[k]), todo, length(P), cp, ws.rts)
     K = length(P); F = ws.F; G = ws.G; e = ws.e
-    nt = Threads.nthreads()
+    nt = _nthreads()
     for j0 in 1:ws.wc:w
         j1 = min(j0 + ws.wc - 1, w); nc = j1 - j0 + 1
         i0 = max(j0, rl); nr = Mr - i0 + 1                    # rows i0:Mr (row 1 of G is row i0)
         rbs = collect(Iterators.partition(1:nr, cld(nr, _gemm_split(nm, nt, nr))))
         @sync for m in 1:nm, rb in rbs
-            Threads.@spawn _residue_gemm!(view(G, rb, 1:nc, m), view(F, 1:K, i0 - 1 .+ rb, m), view(F, 1:K, j0:j1, m))
+            @_spawn _residue_gemm!(view(G, rb, 1:nc, m), view(F, 1:K, i0 - 1 .+ rb, m), view(F, 1:K, j0:j1, m))
         end
         njobs = sum(j -> cld(Mr - max(j, rl) + 1, _CRT_RB), j0:j1)
         next = Threads.Atomic{Int}(1)
         @sync for slot in 1:min(nt, njobs)
-            Threads.@spawn _crt_recon_worker!(A, G, e, cp, ws.tmps[slot], next, j0, j1, Mr, c0, rl, i0)
+            @_spawn _crt_recon_worker!(A, G, e, cp, ws.tmps[slot], next, j0, j1, Mr, c0, rl, i0)
         end
     end
     nothing

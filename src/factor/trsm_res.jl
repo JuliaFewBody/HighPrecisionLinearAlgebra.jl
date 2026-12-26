@@ -96,7 +96,7 @@ function _trsm_res_extra(B::AbstractMatrix, upper::Bool, ps::Int, nm::Int)
     (_TRSM_RES_EXTRA[] && _TRSM_RES_ROWS[]) || return 0
     n, M = size(B); np = cld(n, ps); v = Val(_el(B, 1, 1) isa MultiFloat)
     ex = Matrix{Int}(undef, np, M)                             # largest exponent of part p of column c
-    Threads.@threads for c in 1:M
+    @_threads for c in 1:M
         for p in 1:np
             q1 = (p - 1) * ps + 1; q2 = min(p * ps, n)
             ex[p, c] = _row_scale((c, k) -> (q = q1 - 1 + k; _el(B, upper ? n + 1 - q : q, c)), c, q2 - q1 + 1, v)
@@ -130,7 +130,7 @@ function _trsm_res_drops(B::AbstractMatrix{T}, upper::Bool) where {T}
     _TRSM_RES_DROP[] >= 0 && _TRSM_RES_ROWS[] || return false
     n, M = size(B); ps = min(_trsm_res_part(T), _TRSM_RES_NB[]); np = cld(n, ps); v = Val(_el(B, 1, 1) isa MultiFloat)
     d = _TRSM_RES_DROP[]; hit = Threads.Atomic{Bool}(false)
-    Threads.@threads for c in 1:M
+    @_threads for c in 1:M
         f = typemin(Int)
         for p in 1:np
             hit[] && break
@@ -220,7 +220,7 @@ function _trsm_res!(B::AbstractMatrix{T}, Tm::AbstractMatrix{T}, upper::Bool, le
     ps % 4 == 0 || ps == nb || throw(ArgumentError("_TRSM_RES_PART must be a multiple of 4"))
     split = ps < nb                                            # diagonal blocks in parts, updated through G
     bits = _nbits(B); E = _trsm_res_extra(B, upper, ps, length(_crt_params(bits, n; pbits=16).p))
-    cp = _crt_params(bits + E, n; pbits=16, lo=bits); nm = length(cp.p); nt = Threads.nthreads()
+    cp = _crt_params(bits + E, n; pbits=16, lo=bits); nm = length(cp.p); nt = _nthreads()
     head = _TRSM_RES_HEAD + E                                  # X: E more bits above and below the scale; T: scales + E
     nbk = cld(n, nb); npan = cld(M, _SME_NR); kgmax = cld(n, 4)
     rowof(q) = upper ? n + 1 - q : q                          # row of X at inner index q
@@ -243,7 +243,7 @@ function _trsm_res!(B::AbstractMatrix{T}, Tm::AbstractMatrix{T}, upper::Bool, le
             # residues of the rows of T that the products read, once: block row s, inner indices 1:kA(s) (in the
             # diagonal block only the entries of rows solved before the row, the others zero)
             @sync for s in sA
-                Threads.@spawn begin
+                @_spawn begin
                     j1, j2 = blk(s); nr = j2 - j1 + 1; K = s * nb
                     tget = (i, k) -> (k <= K || (upper ? k - K < nr + 1 - i : k - K < i)) ? _el(Tm, j1 - 1 + i, rowof(k)) : zT
                     _sme_residues!(PA[s+1], eL[s+1], tget, nr, kA(s), cp, _SME_MR; eoff=E)
@@ -288,7 +288,7 @@ function _trsm_res!(B::AbstractMatrix{T}, Tm::AbstractMatrix{T}, upper::Bool, le
                     end
                     next = Threads.Atomic{Int}(0); nresc = Threads.Atomic{Int}(0)
                     @sync for _ in 1:min(nt, npan)
-                        Threads.@spawn begin
+                        @_spawn begin
                             rt, T16 = _sme_rt_take(cp, _SME_NR)
                             while (pq = Threads.atomic_add!(next, 1)) < npan
                                 full = false

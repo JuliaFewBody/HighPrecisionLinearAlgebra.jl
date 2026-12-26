@@ -112,7 +112,7 @@ end
 function _chol_left_wide!(A, eL, ::Val{D}, cp::_CrtParams, panels, nb::Int, work::Vector{Float64}, times) where {D}
     M = size(A, 1); Mp = 8cld(M, 8); sw = 16; nm = length(cp.p); wc = _wide_crt(Val(D), cp); o = Ref(0)
     bk = _LeftDgemm(cp, _take!(work, o, Float64, Mp, nb, nm), Array{Float64,3}[], Int[], _CrtTmp[], _ResTmp[])
-    bufs = [_wide_scratch(D, nm, sw) for _ in 1:Threads.nthreads()]; tr = _WideTriangle{D}(sw); ev = zeros(Int, Mp); op = o[]; o[] += _panel_size(Val(D), Mp >> 3, nb)
+    bufs = [_wide_scratch(D, nm, sw) for _ in 1:_nthreads()]; tr = _WideTriangle{D}(sw); ev = zeros(Int, Mp); op = o[]; o[] += _panel_size(Val(D), Mp >> 3, nb)
     for (b, (j1, j2)) in enumerate(panels)
         w = j2 - j1 + 1; Mr = Mp - j1 + 1; ng = Mr >> 3
         copyto!(fill!(ev, 0), 1, eL, j1, M - j1 + 1)

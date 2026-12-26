@@ -29,10 +29,10 @@ function ltri_solve!(B::AbstractMatrix{T}, L::AbstractMatrix{T}) where {T}
     _bf_outer(B) && return _bf_entry(() -> ltri_solve!(B, L), B)
     M, N = size(B)
     size(L) == (M, M) || throw(DimensionMismatch("L is $(size(L)), B has $M rows"))
-    if Threads.nthreads() == 1 || M * N < _MIN_WORK
+    if _nthreads() == 1 || M * N < _MIN_WORK
         for j in 1:N; _ltri_col!(B, L, j, M); end
     else
-        Threads.@threads for j in 1:N; _ltri_col!(B, L, j, M); end
+        @_threads for j in 1:N; _ltri_col!(B, L, j, M); end
     end
     B
 end
@@ -68,7 +68,7 @@ function llt_solve!(b::AbstractVector{T}, L::AbstractMatrix{T}; nb::Int=32) wher
     M = length(b)
     size(L) == (M, M) || throw(DimensionMismatch("L is $(size(L)), b has length $M"))
     nb >= 1 || throw(ArgumentError("nb = $nb must be positive"))
-    par = Threads.nthreads() > 1 && M >= 2nb
+    par = _nthreads() > 1 && M >= 2nb
     blocks = [(k1, min(k1 + nb - 1, M)) for k1 in 1:nb:M]
     isempty(blocks) && return b
     _wide_sweeps!(b, L, nb, true) && return b
@@ -99,7 +99,7 @@ function lt_solve!(b::AbstractVector{T}, L::AbstractMatrix{T}; nb::Int=32) where
     nb >= 1 || throw(ArgumentError("nb = $nb must be positive"))
     M == 0 && return b
     _wide_sweeps!(b, L, nb, false) && return b
-    _lt_backward!(b, L, [(k1, min(k1 + nb - 1, M)) for k1 in 1:nb:M], Threads.nthreads() > 1 && M >= 2nb)
+    _lt_backward!(b, L, [(k1, min(k1 + nb - 1, M)) for k1 in 1:nb:M], _nthreads() > 1 && M >= 2nb)
 end
 
 function _lt_backward!(b, L, blocks, par)
@@ -202,10 +202,10 @@ end
 _trsm_block!(Y::AbstractMatrix{WideFloat{D}}, L, k1, k2) where {D} = _trsm_leaf_wide!(Y, L, k1, k2, Val(D))
 function _trsm_block!(Y, L, k1, k2)
     N = size(Y, 2)
-    if Threads.nthreads() == 1 || N == 1
+    if _nthreads() == 1 || N == 1
         for j in 1:N; _diag_block_solve!(Y, L, k1, k2, j); end
     else
-        Threads.@threads for j in 1:N; _diag_block_solve!(Y, L, k1, k2, j); end
+        @_threads for j in 1:N; _diag_block_solve!(Y, L, k1, k2, j); end
     end
 end
 

@@ -248,11 +248,11 @@ end
 "f(slot, range) on the threads, taking `chunk` items of r at a time."
 function _wide_parallel(f::F, r::UnitRange{Int}, chunk::Int) where {F}
     isempty(r) && return nothing
-    n = min(Threads.nthreads(), cld(length(r), chunk))
+    n = min(_nthreads(), cld(length(r), chunk))
     n == 1 && return f(1, r)
     next = Threads.Atomic{Int}(first(r))
     @sync for slot in 1:n
-        Threads.@spawn while true
+        @_spawn while true
             a = Threads.atomic_add!(next, chunk)
             a > last(r) && break
             f(slot, a:min(a + chunk - 1, last(r)))

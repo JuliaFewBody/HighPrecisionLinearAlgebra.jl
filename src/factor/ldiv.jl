@@ -202,7 +202,7 @@ const _LA_CHOL_LEFT1 = Ref(128)
 # 300 0.91–1.11, 400 1.20, 600 1.73; BigFloat 212 n = 200 1.36, 400 1.36, 600 1.74. About equal from 200 to 350, the
 # left-looking routine clearly faster from 400: 300. With 5 or more threads `_LA_CHOL_LEFT` (measured with 8).
 const _LA_CHOL_LEFT4 = Ref(300)
-_chol_left_from(nt::Int=Threads.nthreads()) = nt == 1 ? _LA_CHOL_LEFT1[] : nt <= 4 ? _LA_CHOL_LEFT4[] : _LA_CHOL_LEFT[]
+_chol_left_from(nt::Int=_nthreads()) = nt == 1 ? _LA_CHOL_LEFT1[] : nt <= 4 ? _LA_CHOL_LEFT4[] : _LA_CHOL_LEFT[]
 const _HPSymH{T} = Union{Symmetric{T,<:StridedMatrix{T}},Hermitian{T,<:StridedMatrix{T}}}
 # LinearAlgebra's own `cholesky!(::Symmetric/Hermitian, ::NoPivot)` (its argument type is `SelfAdjoint` in Julia 1.12,
 # `RealSymHermitian` from 1.13)
@@ -240,7 +240,7 @@ function _copy_tri!(P::AbstractMatrix{T}, tolower::Bool) where {T}
             end
         end
     end
-    Threads.nthreads() == 1 || n * n < _MIN_WORK ? f(1:n) : _foreach_chunk(f, 1:n)
+    _nthreads() == 1 || n * n < _MIN_WORK ? f(1:n) : _foreach_chunk(f, 1:n)
     nothing
 end
 
@@ -330,7 +330,7 @@ function _qr_reflect!(B::StridedVecOrMat{T}, F::AbstractMatrix{T}, τ::AbstractV
         return B
     end
     f = cols -> _qr_reflect_cols!(Bm, F, τ, ks, cols)
-    Threads.nthreads() == 1 || nc == 1 || m * k * nc < _MIN_WORK ? f(1:nc) : _foreach_chunk(f, 1:nc)
+    _nthreads() == 1 || nc == 1 || m * k * nc < _MIN_WORK ? f(1:nc) : _foreach_chunk(f, 1:nc)
     B
 end
 
@@ -380,7 +380,7 @@ function _trsm_upper_unit!(B::AbstractMatrix{T}, U::AbstractMatrix{T}; leaf::Int
     _wide_tri(B) && (_trsm_rec!(view(B, n:-1:1, :), _Triangle(U, true, true), 1, n, _WIDE_LEAF[]); return B)
     if n <= leaf
         f = cols -> _bwd_upper_unit!(B, U, cols)
-        Threads.nthreads() == 1 || n * n * size(B, 2) < _MIN_WORK ? f(axes(B, 2)) : _foreach_chunk(f, axes(B, 2))
+        _nthreads() == 1 || n * n * size(B, 2) < _MIN_WORK ? f(axes(B, 2)) : _foreach_chunk(f, axes(B, 2))
         return B
     end
     h = n ÷ 2

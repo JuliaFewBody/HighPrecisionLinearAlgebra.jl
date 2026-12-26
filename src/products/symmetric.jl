@@ -6,10 +6,10 @@ function symv!(y, A, x)
     _bf_outer(y) && return _bf_entry(() -> symv!(y, A, x), y)
     M = LinearAlgebra.checksquare(A)
     length(x) == M == length(y) || throw(DimensionMismatch("y has length $(length(y)), A is $M × $M, x has length $(length(x))"))
-    if Threads.nthreads() == 1 || M * M < _MIN_WORK
+    if _nthreads() == 1 || M * M < _MIN_WORK
         for i in 1:M; y[i] = _row_dot(A, x, i, M); end
     else
-        Threads.@threads for i in 1:M; y[i] = _row_dot(A, x, i, M); end
+        @_threads for i in 1:M; y[i] = _row_dot(A, x, i, M); end
     end
     _after_pass!(A)
     y
@@ -45,8 +45,8 @@ function symv!(y::AbstractVector{BigFloat}, A::Union{SymPacked,Matrix{BigFloat}}
     pf = _prefetch(A, [c1:c2 for (c1, c2) in cuts])
     try
         next = Threads.Atomic{Int}(1)
-        GC.@preserve A x parts @sync for _ in 1:min(Threads.nthreads(), nb)
-            Threads.@spawn while (b = Threads.atomic_add!(next, 1)) <= nb
+        GC.@preserve A x parts @sync for _ in 1:min(_nthreads(), nb)
+            @_spawn while (b = Threads.atomic_add!(next, 1)) <= nb
                 c1, c2 = cuts[b]
                 _await(pf, b)
                 c2 < c1 || _symv_cols!(parts[b], A, x, c1, c2, p)
@@ -104,12 +104,12 @@ function shifted_lower!(A::SymPacked, H::SymPacked, S::SymPacked, σ::BigFloat)
         end
     else                                           # on disk: discard A's old contents, read H and S ahead in order
         A !== H && A !== S && _discard!(A)
-        nt = Threads.nthreads(); nb = nt == 1 ? 1 : 4nt
+        nt = _nthreads(); nb = nt == 1 ? 1 : 4nt
         cuts = [_wsplit(1, M, M, nb, b) for b in 1:nb]
         pf = _prefetch((H, S), [c1:c2 for (c1, c2) in cuts])
         next = Threads.Atomic{Int}(1)
         GC.@preserve H S A @sync for _ in 1:min(nt, nb)
-            Threads.@spawn while (b = Threads.atomic_add!(next, 1)) <= nb
+            @_spawn while (b = Threads.atomic_add!(next, 1)) <= nb
                 c1, c2 = cuts[b]
                 _await(pf, b)
                 for j in c1:c2, i in j:M
@@ -222,9 +222,9 @@ function _dotcols!(C, P, Q, j, tP)
 end
 
 function _par_cols(f, n, work)
-    if Threads.nthreads() == 1 || work < 10_000
+    if _nthreads() == 1 || work < 10_000
         foreach(f, 1:n)
     else
-        Threads.@threads for j in 1:n; f(j); end
+        @_threads for j in 1:n; f(j); end
     end
 end

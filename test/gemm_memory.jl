@@ -24,7 +24,7 @@
             @test h == M || (h % MR == 0 && HP._sme_bytes(h, N, K, 31, 256) <= HP._sme_mem_budget())
         end
         # long inner products: B's residues alone over the budget with 256 columns per block, so narrower blocks
-        HP._SME_MEMFRAC[] = HP._sme_bytes(32, 1100, 3000, 17, 128) / Sys.total_memory()
+        HP._SME_MEMFRAC[] = (HP._sme_bytes(32, 1100, 3000, 17, 128) + 64) / Sys.total_memory()      # + 64: the division rounds
         @test HP._sme_blocks(100, 1100, 3000, 17, 256) == (32, 128)
         @test HP._sme_blocks(100, 1100, 3000, 17, 64) == (100, 64)      # (64 columns: all rows fit)
         HP._SME_MEMFRAC[] = 1e-12
@@ -61,7 +61,7 @@
         let A = Float64x2.(rand(BigFloat, 100, 3000) .- 0.5), B = Float64x2.(rand(BigFloat, 3000, 1100) .- 0.5),
             C0 = Float64x2.(randn(100, 1100)), ref = gemm_ozaki!(deepcopy(C0), A, B; backend=:sme)
             try
-                HP._SME_MEMFRAC[] = HP._sme_bytes(32, 1100, 3000, 17, 128) / Sys.total_memory()
+                HP._SME_MEMFRAC[] = (HP._sme_bytes(32, 1100, 3000, 17, 128) + 64) / Sys.total_memory()
                 nm = length(HP._crt_offsets(HP._input_bits(A, B, HP._nbits(C0), 3000), 3000; pbits=16)[1].p)
                 @test nm == 17 && HP._sme_blocks(100, 1100, 3000, nm, 256) == (32, 128)
                 @test gemm_ozaki!(deepcopy(C0), A, B; backend=:sme) == ref

@@ -48,7 +48,7 @@ function _geqr2_wide!(A, Tm, ::Val{D}) where {D}
     ec = zeros(Int, n); GC.@preserve A _wide_parallel((_, r) -> for j in r; ec[j] = _row_scale((c, i) -> _el(A, i, c), j, m, Val(T <: MultiFloat)); end, 1:n, max(1, 2048 ÷ m))
     for j in 1:n; ec[j] = (ec[j] == typemin(Int) ? 0 : ec[j]) + ndigits(m; base=2) ÷ 2 + 5; end          # 16 times the norm
     dg = Vector{Float64}(undef, 8 * D * n * ng)                                                            # [8, digit, column, g]
-    rng = collect(Iterators.partition(1:ng, cld(ng, clamp(ng * n ÷ 64, 1, Threads.nthreads())))); nt = length(rng)      # (assigned once: the closures use it)
+    rng = collect(Iterators.partition(1:ng, cld(ng, clamp(ng * n ÷ 64, 1, _nthreads())))); nt = length(rng)      # (assigned once: the closures use it)
     Lq = 2D; st = 8 * (max(Lq, (D + 1) * n) + 8); acc = zeros(Int64, st * nt)                               # sums of the tasks
     Lr = max(Lq, (D + 1) * n) + 8; red = zeros(Int64, Lr, nt); sums = zeros(Int64, Lr)                       # their lanes added, and the totals
     Rd = zeros(D + 1); qR = Ref(0); wd = zeros(D, n); β = zeros(X, n); R = zeros(WideFloat{D}, n, n); Tx = zeros(X, n, n); U = zeros(X, n, n); skip = Ref(false)

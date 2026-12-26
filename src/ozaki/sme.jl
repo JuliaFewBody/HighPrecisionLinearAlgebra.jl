@@ -128,7 +128,7 @@ end
 function _sme_rt_give!(cp::_CrtParams, w::Int, rt::_ResTmp, T16::Vector{Int16})
     lock(_SME_RT_LOCK)
     try
-        length(_SME_RT_POOL) >= 4Threads.nthreads() && popfirst!(_SME_RT_POOL)
+        length(_SME_RT_POOL) >= 4_nthreads() && popfirst!(_SME_RT_POOL)
         push!(_SME_RT_POOL, ((cp.nin, length(cp.p), w), rt, T16))
     finally
         unlock(_SME_RT_LOCK)
@@ -142,8 +142,8 @@ function _sme_residues!(P::Vector{Vector{Int16}}, e::AbstractVector{Int}, get::G
     np == 0 && return P
     x1 = get(1, 1); v = Val(x1 isa MultiFloat); wide = _wide_pieces(cp, _digit_limbs(x1))
     next = Threads.Atomic{Int}(0)
-    @sync for _ in 1:min(Threads.nthreads(), np)
-        Threads.@spawn begin
+    @sync for _ in 1:min(_nthreads(), np)
+        @_spawn begin
             rt, T16 = _sme_rt_take(cp, w)
             while (q = Threads.atomic_add!(next, 1)) < np
                 _sme_res_panel!(P, first(panels) + q, e, get, n, K, cp, w, rt, v, sg, wide, eoff, T16)
@@ -336,7 +336,7 @@ M = 1000); 4 threads, `mul!` 0.97–3.10, `lu!` 3.12, `cholesky!` 2.36, `qr!` 2.
 With 8 threads lowering kept the SME at 1.06·10^12 and sped the left factorizations up
 (`_sl_low_qos`).
 """
-_qos_lowers(nt::Integer=Threads.nthreads()) = something(_QOS_LOWER[], nt >= _qos_min_threads())
+_qos_lowers(nt::Integer=_nthreads()) = something(_QOS_LOWER[], nt >= _qos_min_threads())
 
 const _QOS_LOWER = Ref{Union{Nothing,Bool}}(nothing)
 const _QOS_MIN_THREADS = Ref(0)              # 0: `_fast_cores()`
@@ -354,7 +354,7 @@ function _with_low_qos(f)
     (Sys.isapple() && get(ENV, "HPLA_SME_QOS", "1") != "0" && _qos_lowers()) || return f()
     entered = lock(_QOS_LOCK) do
         if _QOS_USERS[] == 0 && isempty(_QOS_OLD)
-            old = zeros(UInt32, Threads.nthreads())
+            old = zeros(UInt32, _nthreads())
             try
                 _qos_each!(i -> (old[i] = _qos_get(); _qos_set(_QOS_UTILITY)))
             catch                            # inside another `@threads`: run at the present QoS

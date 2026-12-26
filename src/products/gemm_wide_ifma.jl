@@ -44,7 +44,7 @@ function _gemm_wide_ifma!(C, A, B, sub::Bool, wc::Int, times)
     times === nothing && _CRT_FROM[] === nothing && _wide_slabs(size(A)..., size(B, 2)) ? _gemm_wide_slabs!(C, A, B, sub, D) : _gemm_wide_ifma!(C, A, B, sub, wc, times, D)
 end
 function _gemm_wide_ifma!(C, A, B, sub::Bool, wc::Int, times, ::Val{D}) where {D}
-    M, K = size(A); N = size(B, 2); nt = Threads.nthreads(); from = _CRT_FROM[]; w = _wide_ifma(Val(D), K); cp = w.cp; nm = length(cp.p)
+    M, K = size(A); N = size(B, 2); nt = _nthreads(); from = _CRT_FROM[]; w = _wide_ifma(Val(D), K); cp = w.cp; nm = length(cp.p)
     nT = cld(M, 16); wc = min(6cld(wc, 6), 6cld(N, 6)); nct = wc ÷ 6; km = _IFMA_KMAX[]; kc = _ifma_kc(K, km)
     bufs = [zeros(8 * (D + 3)) for _ in 1:nt]; eA = zeros(Int, M); eB = zeros(Int, wc)
     chunks = collect(Iterators.partition(1:nT, cld(nT, clamp(cld(_IFMA_TASKS[] * nt, nm), 1, nT))))
@@ -65,7 +65,7 @@ function _gemm_wide_ifma!(C, A, B, sub::Bool, wc::Int, times, ::Val{D}) where {D
                     _wide_parallel(1:nm*nct, 4) do _, r; for q in r; m, jt = divrem(q - 1, nct) .+ 1; _wide_ifma_pack!(Bp[m], BT, m, jt, nc, K); end; end
                 end
                 _timed(times, :products) do
-                    @sync for m in 1:nm, ch in chunks; Threads.@spawn _ifma_gemm_chunk!(Gl, Gh, AT, Bp[m], m, ch, K, nct, kc, km, cp); end
+                    @sync for m in 1:nm, ch in chunks; @_spawn _ifma_gemm_chunk!(Gl, Gh, AT, Bp[m], m, ch, K, nct, kc, km, cp); end
                 end
                 _timed(() -> _wide_ifma_recon!(C, _IfmaSums(Gl, Gh, 0), eA, eB, j0, nc, sub, w, from), times, :reconstruction)
             end
@@ -89,10 +89,10 @@ const _WIDE_SLABS = Ref(true)
 const _SLAB_W = Ref(48)              # columns of a task, a multiple of 24
 const _SLAB_ROWS = 64                # rows at a time, a multiple of 16
 const _SLAB_MAX = Ref(512)
-_wide_slabs(M::Int, K::Int, N::Int) = _WIDE_SLABS[] && Threads.nthreads() > 1 && (K <= _SLAB_MAX[] || M <= _SLAB_MAX[] ÷ 2) && N >= 24
+_wide_slabs(M::Int, K::Int, N::Int) = _WIDE_SLABS[] && _nthreads() > 1 && (K <= _SLAB_MAX[] || M <= _SLAB_MAX[] ÷ 2) && N >= 24
 
 function _gemm_wide_slabs!(C, A, B, sub::Bool, ::Val{D}) where {D}
-    M, K = size(A); N = size(B, 2); nt = Threads.nthreads(); w = _wide_ifma(Val(D), K); nm = length(w.p); nb = _SLAB_ROWS; nT = cld(M, 16)
+    M, K = size(A); N = size(B, 2); nt = _nthreads(); w = _wide_ifma(Val(D), K); nm = length(w.p); nb = _SLAB_ROWS; nT = cld(M, 16)
     W = N >= 3nt * _SLAB_W[] ? _SLAB_W[] : 24; ns = cld(N, W); own = 2ns >= 3nt                      # own: every task converts its columns of B
     rows = collect(Iterators.partition(1:M, own ? M : nb * cld(M, nb * clamp(cld(3nt, ns), 1, cld(M, nb))))); nr = length(rows); nk = own ? nt : ns
     v = Val(eltype(A) <: MultiFloat); bufs = [zeros(8 * (D + 3)) for _ in 1:nt]; eA = zeros(Int, 16nT); eB = [zeros(Int, W) for _ in 1:nk]
@@ -127,10 +127,10 @@ end
 
 # Long inner products (short matrices with many columns times ones with many rows): every task takes a range of k through the conversion and
 # the products, and the sums of the tasks are added at the end.
-_wide_inner(M::Int, K::Int, N::Int) = _WIDE_SLABS[] && Threads.nthreads() > 1 && max(M, N) <= 192 && K >= max(256, 4 * max(M, N))
+_wide_inner(M::Int, K::Int, N::Int) = _WIDE_SLABS[] && _nthreads() > 1 && max(M, N) <= 192 && K >= max(256, 4 * max(M, N))
 function _gemm_wide_inner!(C, A, B, sub::Bool, ::Val{D}) where {D}
     M, K = size(A); N = size(B, 2); w = _wide_ifma(Val(D), K); nm = length(w.p); nb = _SLAB_ROWS; W = 24cld(N, 24); nT = cld(M, 16)
-    parts = collect(Iterators.partition(1:K, nb * cld(K, nb * min(Threads.nthreads(), cld(K, nb))))); np = length(parts); v = Val(eltype(A) <: MultiFloat)
+    parts = collect(Iterators.partition(1:K, nb * cld(K, nb * min(_nthreads(), cld(K, nb))))); np = length(parts); v = Val(eltype(A) <: MultiFloat)
     eA = fill(typemin(Int), M, np); eB = fill(typemin(Int), N, np); one_by_one(f) = _wide_parallel((_, r) -> foreach(f, r), 1:np, 1)
     _with_work(np * (2_work_size(16nT, W, nm) + nT * _work_size(16, nb, nm) + _work_size(6, nb, W ÷ 6, nm) + _work_size(16, nb, nm))) do work
         o = Ref(0); u(dims...) = _take!(work, o, UInt64, dims...)

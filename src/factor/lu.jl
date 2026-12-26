@@ -93,7 +93,7 @@ With enough rows a team of tasks splits the positions s1:m and meets once per co
 reduces the partial pivot searches and does the swap.
 """
 function _lu_subpanel!(A::AbstractMatrix{T}, prow, pos, s1, s2, m, ipiv) where {T}
-    nt = clamp((m - s1 + 1) * (s2 - s1 + 1) ÷ _lu_work_unit(A), 1, Threads.nthreads())
+    nt = clamp((m - s1 + 1) * (s2 - s1 + 1) ÷ _lu_work_unit(A), 1, _nthreads())
     rng = collect(Iterators.partition(s1:m, cld(m - s1 + 1, nt))); nt = length(rng)   # positions of each task
     nu = T === BigFloat ? [BigFloat(; precision=_prec(A)) for _ in 1:s2-s1] : T[]
     res = Vector{Tuple{Int,T}}(undef, nt)                     # partial pivot searches (position, element)
@@ -133,7 +133,7 @@ function _lu_subpanel!(A::AbstractMatrix{T}, prow, pos, s1, s2, m, ipiv) where {
         work(1, nothing)
     else
         bar = _Barrier(nt)
-        @sync for t in 1:nt; Threads.@spawn work(t, bar); end
+        @sync for t in 1:nt; @_spawn work(t, bar); end
     end
     st[][3]
 end
@@ -173,7 +173,7 @@ function _lu_leaf_fj!(A::AbstractMatrix, c1::Int, c2::Int, ipiv::Vector{Int})
         isempty(rows) && continue
         f = r -> (_lu_scale!(A, r, j); j < c2 && _lu_rank1!(A, r, j, j+1:c2))
         # one fork-join per column for the division and the update
-        Threads.nthreads() == 1 || length(rows) * (c2 - j + 1) < 512 ? f(rows) : _foreach_chunk(f, rows)
+        _nthreads() == 1 || length(rows) * (c2 - j + 1) < 512 ? f(rows) : _foreach_chunk(f, rows)
     end
     info
 end
@@ -195,7 +195,7 @@ function _swaprows!(A::AbstractMatrix, ipiv::Vector{Int}, r, cols; rev::Bool=fal
             end
         end
     end
-    Threads.nthreads() == 1 || length(cols) < 64 ? f(cols) : _foreach_chunk(f, cols)
+    _nthreads() == 1 || length(cols) < 64 ? f(cols) : _foreach_chunk(f, cols)
     nothing
 end
 
@@ -436,11 +436,11 @@ function _lu_solve_lower!(B::AbstractMatrix{T}, LU::AbstractMatrix{T}) where {T}
                       for i in 1:j; Ls[i, j] = LU[i, j]; end
                       for i in j+1:n; Ls[i, j] = _lu_scaled(LU[i, j], e[j] - e[i], prec); end
                   end)
-    Threads.nthreads() == 1 || n * n < _MIN_WORK ? cols(1:n) : _foreach_chunk(cols, 1:n)
+    _nthreads() == 1 || n * n < _MIN_WORK ? cols(1:n) : _foreach_chunk(cols, 1:n)
     rows = s -> (js -> (@inbounds for j in js, i in 1:n; B[i, j] = _lu_scale!(B[i, j], s * e[i]); end))
-    Threads.nthreads() == 1 || n * M < _MIN_WORK ? rows(-1)(1:M) : _foreach_chunk(rows(-1), 1:M)
+    _nthreads() == 1 || n * M < _MIN_WORK ? rows(-1)(1:M) : _foreach_chunk(rows(-1), 1:M)
     trsm_lower_unit!(B, Ls; leaf)                  # Z = D⁻¹ Y
-    Threads.nthreads() == 1 || n * M < _MIN_WORK ? rows(1)(1:M) : _foreach_chunk(rows(1), 1:M)
+    _nthreads() == 1 || n * M < _MIN_WORK ? rows(1)(1:M) : _foreach_chunk(rows(1), 1:M)
     B
 end
 
@@ -494,10 +494,10 @@ function _trsm_upper_scaled!(B::AbstractMatrix{T}, U::AbstractMatrix{T}, leaf::I
                       for i in 1:j; Us[i, j] = _lu_scaled(U[i, j], -e[j], prec); end
                       for i in j+1:n; Us[i, j] = U[i, j]; end
                   end)
-    Threads.nthreads() == 1 || n * n < _MIN_WORK ? cols(1:n) : _foreach_chunk(cols, 1:n)
+    _nthreads() == 1 || n * n < _MIN_WORK ? cols(1:n) : _foreach_chunk(cols, 1:n)
     _trsm_upper!(B, Us, leaf)                      # Y = D X
     rows = js -> (@inbounds for j in js, i in 1:n; B[i, j] = _lu_scale!(B[i, j], -e[i]); end)
-    Threads.nthreads() == 1 || n * M < _MIN_WORK ? rows(1:M) : _foreach_chunk(rows, 1:M)
+    _nthreads() == 1 || n * M < _MIN_WORK ? rows(1:M) : _foreach_chunk(rows, 1:M)
     B
 end
 
@@ -550,7 +550,7 @@ function trsm_lower_unit!(B::AbstractMatrix{T}, L::AbstractMatrix{T}; leaf::Int=
     _trsm_res_use(B, n) && !(drops && _trsm_res_drops(B, false)) && return _trsm_res!(B, L, false, leaf)     # many columns: residue form (trsm_res.jl)
     if n <= leaf
         f = cols -> _fwd_unit!(B, L, cols)
-        Threads.nthreads() == 1 || n * n * size(B, 2) < _MIN_WORK ? f(axes(B, 2)) : _foreach_chunk(f, axes(B, 2))
+        _nthreads() == 1 || n * n * size(B, 2) < _MIN_WORK ? f(axes(B, 2)) : _foreach_chunk(f, axes(B, 2))
         return B
     end
     h = n ÷ 2
@@ -600,7 +600,7 @@ function _trsm_upper!(B::AbstractMatrix{T}, U::AbstractMatrix{T}, leaf::Int) whe
     _trsm_res_use(B, n) && return _trsm_res!(B, U, true, leaf)      # many columns: residue form (trsm_res.jl)
     if n <= leaf
         f = cols -> _bwd_upper!(B, U, cols)
-        Threads.nthreads() == 1 || n * n * size(B, 2) < _MIN_WORK ? f(axes(B, 2)) : _foreach_chunk(f, axes(B, 2))
+        _nthreads() == 1 || n * n * size(B, 2) < _MIN_WORK ? f(axes(B, 2)) : _foreach_chunk(f, axes(B, 2))
         return B
     end
     h = n ÷ 2

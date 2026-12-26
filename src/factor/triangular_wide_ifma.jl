@@ -17,13 +17,13 @@ function _trsm_wide_ifma!(Y, L, ::Val{H}) where {H}
     M, N = size(Y); T = eltype(Y); w = _wide_ifma(Val(H), M); nm = length(w.p); nb = _WIDE_TRSM_NB[]; nT = cld(M, 16)
     dinv = T[inv(L[i, i]) for i in 1:M]
     all(isfinite, dinv) && _allfinite(Y) && _lower_finite(L) || return false
-    nw = min(_WIDE_TRSM_W[], 24cld(N, 24Threads.nthreads())); ns = cld(N, nw); nt = min(Threads.nthreads(), ns)
+    nw = min(_WIDE_TRSM_W[], 24cld(N, 24_nthreads())); ns = cld(N, nw); nt = min(_nthreads(), ns)
     K(t) = nb * (16(t - 1) ÷ nb)                                                # columns of L left of the block with tile t
     own = 2_work_size(nb, nw, nm) + _work_size(6, M, nw ÷ 6, nm) + _work_size(16, nb, nm)
     _with_work(sum(t -> _work_size(16, K(t), nm), 1:nT) + nt * own) do work
         o = Ref(0); LT = [_take!(work, o, UInt64, 16, K(t), nm) for t in 1:nT]; eL = fill(typemin(Int), 16nT)
         mem = [(_take!(work, o, UInt64, nb, nw, nm), _take!(work, o, UInt64, nb, nw, nm), _take!(work, o, UInt64, 6, M, nw ÷ 6, nm), _take!(work, o, UInt64, 16, nb, nm)) for _ in 1:nt]
-        bufs = [zeros(8 * (H + 3)) for _ in 1:Threads.nthreads()]; l8 = [Matrix{_WCore8{length(zero(T).c.d)}}(undef, nb, nb) for _ in 1:nt]
+        bufs = [zeros(8 * (H + 3)) for _ in 1:_nthreads()]; l8 = [Matrix{_WCore8{length(zero(T).c.d)}}(undef, nb, nb) for _ in 1:nt]
         _wide_parallel(1:nT, 1) do slot, r                                      # the longest rows first
             for q in r; t = nT + 1 - q; _trsm_residues!(LT, eL, L, t, K(t), w, bufs[slot]); end
         end
@@ -33,7 +33,7 @@ function _trsm_wide_ifma!(Y, L, ::Val{H}) where {H}
     end
     true
 end
-_lower_finite(L) = (ok = Threads.Atomic{Bool}(true); Threads.@threads(for j in axes(L, 2); @inbounds all(i -> isfinite(L[i, j]), j:size(L, 1)) || (ok[] = false); end); ok[])
+_lower_finite(L) = (ok = Threads.Atomic{Bool}(true); @_threads(for j in axes(L, 2); @inbounds all(i -> isfinite(L[i, j]), j:size(L, 1)) || (ok[] = false); end); ok[])
 
 "Residues and scales of the rows of tile t of L, columns 1:K."
 function _trsm_residues!(LT, eL, L, t::Int, K::Int, w::_WideIfma{H}, buf) where {H}

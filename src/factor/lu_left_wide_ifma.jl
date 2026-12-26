@@ -48,7 +48,7 @@ function _lu_wide_products!(b::_LuIfma, lower::Bool, inner::Bool, rows, cols, ks
         end
     end
     t1 = (first(rows) - 1) >> 4 + 1; tiles = t1:cld(last(rows), 16); nt = length(tiles)              # (rows start with a tile)
-    chunks = collect(Iterators.partition(tiles, cld(nt, clamp(cld(_IFMA_TASKS[] * Threads.nthreads(), nm), 1, nt)))); cnt0 = add ? _ifma_nterms(k0, km) : 0
+    chunks = collect(Iterators.partition(tiles, cld(nt, clamp(cld(_IFMA_TASKS[] * _nthreads(), nm), 1, nt)))); cnt0 = add ? _ifma_nterms(k0, km) : 0
     _wide_parallel(1:nm*length(chunks), max(1, 65536 ÷ (K * length(cols) * length(first(chunks))))) do _, r
         for q in r
             c, m = divrem(q - 1, nm) .+ 1; _lu_ifma_chunk!(lo, hi, RT, pointer(Bp) + 48K * nct * (m - 1), chunks[c], g0 - 16(t1 - 1), c0, nct, k0, K, kc, km, m, cnt0, cp)

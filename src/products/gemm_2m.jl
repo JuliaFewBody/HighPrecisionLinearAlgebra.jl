@@ -62,7 +62,7 @@ const _CX_2M = Ref(true)
 "C = [Re, Im] (M × 2N) ± the complex product of A = [Re, Im] (M × 2K) and B = [Re, Im] (K × 2N)."
 _gemm_2m!(C::Matrix, A::Matrix, B::Matrix, sub::Bool) = _gemm_2m!(C, A, B, sub, Val(_WIDE_SIZES[_wide_size(_nbits(C))]))
 function _gemm_2m!(C::Matrix, A::Matrix, B::Matrix, sub::Bool, ::Val{D}) where {D}
-    M = size(C, 1); N = size(C, 2) ÷ 2; K = size(B, 1); nt = Threads.nthreads()
+    M = size(C, 1); N = size(C, 2) ÷ 2; K = size(B, 1); nt = _nthreads()
     c = _crt_2m(_nbits(C), K); nm = length(c.cp.p); head = 2 + ndigits(2K; base=2); w = _wide_crt(Val(D), c.cp, 1, head)
     wc = min(128, 8cld(N, 8)); Mp = 8cld(M, 8); bufs = [zeros(8 * (nm * 16 + D + 3)) for _ in 1:nt]
     eA = zeros(Int, M); eB = zeros(Int, wc)
@@ -80,7 +80,7 @@ function _gemm_2m!(C::Matrix, A::Matrix, B::Matrix, sub::Bool, ::Val{D}) where {
                 _wide_gres!(FB, eB, _Wide2MCols(B, j0, K, N), nc, 2K, w, bufs)
                 _2m_split!(FB, K, nc, c)
                 @sync for m in 1:nm, rb in rbs, (X, ks) in ((G, 1:K), (H, K+1:2K))
-                    Threads.@spawn _residue_gemm!(view(X, rb, 1:nc, m), view(FA, ks, rb, m), view(FB, ks, 1:nc, m))
+                    @_spawn _residue_gemm!(view(X, rb, 1:nc, m), view(FA, ks, rb, m), view(FB, ks, 1:nc, m))
                 end
                 _2m_join!(G, H, M, nc, c)
                 _wide_grecon!(C, G, eA, eB, j0, nc, sub, head, w, bufs, nothing)

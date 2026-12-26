@@ -96,8 +96,8 @@ function _eliminate_points(arith::F, get::G, put::H, S::SparseElimination, npoin
             put(b, work, js, _eliminate8!(b, S, work, par))
         end
     end
-    nt = min(Threads.nthreads(), length(chunks))
-    nt <= 1 ? run_() : @sync(for _ in 1:nt; Threads.@spawn run_(); end)
+    nt = min(_nthreads(), length(chunks))
+    nt <= 1 ? run_() : @sync(for _ in 1:nt; @_spawn run_(); end)
     nothing
 end
 @inline _parameter(b::_LazyArith, x::NTuple{8}) = _from_lanes(b, x)
@@ -141,7 +141,7 @@ end
 
 "One point after the other in any number type."
 function _eliminate_plain!(R::AbstractMatrix{T}, S::SparseElimination, P) where {T}
-    Threads.@threads :dynamic for j in axes(P, 2)
+    @_threads for j in axes(P, 2)
         w = [zero(T) for _ in 1:S.nslot]; v = [zero(T) for _ in 1:S.nval+S.nres]
         for i in eachindex(S.piv)
             for k in S.eptr[i]:S.eptr[i+1]-1; w[S.ecol[k]] += T(S.ecoef[k]) * convert(T, P[S.epar[k], j]); end

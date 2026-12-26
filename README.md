@@ -80,6 +80,17 @@ larger ones as one real Ozaki product. A complex product costs two residue produ
 takes about 30 ms on one core (AVX-512) for `Complex{Float64x4}` and `Complex{Wide256}`.
 QR, eigenvalues and singular values of complex matrices still use the generic methods.
 
+### Many small matrices
+
+With many matrices, all threads for one after the other waste most of the time below a size of about 500. `batch_map` gives each matrix one thread instead,
+keeps the working memory for the next one and starts with the largest; the sizes may differ:
+
+```julia
+x = batch_map(\, As, bs)                          # [A \ b for (A, b) in zip(As, bs)]
+F = batch_map(lu, As)                             # also qr, cholesky, A -> eigen(Symmetric(A)), …, real or complex
+r = lu_batch!(As)                                 # in place: (ipiv, info) for each matrix, then lu_solve!(b, As[i], r[i][1])
+```
+
 ### Sparse matrices
 
 For many sparse matrices with nonzeros at the same places, the order of the elimination is found once and then repeated with other numbers,

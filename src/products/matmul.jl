@@ -49,7 +49,7 @@ Only meant for choosing a method: errors of ±30% near the crossover cost little
 `bits` (both functions): the precision; for BigFloat by default the current `precision(BigFloat)`.
 """
 function matmul_time(::Type{T}, M::Integer, N::Integer, K::Integer, method::Symbol; bits::Integer=_matmul_bits(T)) where {T}
-    nt = Threads.nthreads(); w = Float64(M) * N * K
+    nt = _nthreads(); w = Float64(M) * N * K
     method === :naive && return w / (_naive_rate(T, bits) * nt)
     method === :ozaki || throw(ArgumentError("unknown method $method"))
     sme = has_sme(); nm = _crt_nprimes(bits, K; pbits=sme ? 16 : 0)

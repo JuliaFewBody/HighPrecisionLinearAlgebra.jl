@@ -1,6 +1,60 @@
 # Threading and memory helpers: splitting work over threads, a barrier, BLAS thread control, and arrays outside
 # the GC. Depends on nothing else in the package.
 
+"Working memory that one task keeps between the calls it makes inside `_serial`: a block for `_with_work` and a stack of arrays for `_tmp`."
+mutable struct _TaskWork
+    w::Vector{Float64}
+    stack::Vector{Vector{Float64}}
+    used::Int
+    owner::Union{Nothing,Task}
+end
+_TaskWork() = _TaskWork(Float64[], Vector{Float64}[], 0, nothing)
+# Inside `_serial(f)` nothing in the package starts tasks: used where many matrices are computed at the same time (batch.jl).
+const _SERIAL = Base.ScopedValues.ScopedValue{Union{Nothing,_TaskWork}}(nothing)
+_serial(f, work::_TaskWork=_TaskWork()) = (work.owner = current_task(); work.used = 0; Base.ScopedValues.with(f, _SERIAL => work))
+"The working memory of this task, nothing outside `_serial` or in a task started inside it."
+_own_work() = (t = _SERIAL[]; t !== nothing && t.owner === current_task() ? t : nothing)
+
+"f(), whose arrays from `_tmp` are used again after it."
+function _with_tmp(f::F) where {F}
+    t = _own_work(); t === nothing && return f()
+    u = t.used; r = f(); t.used = u
+    r
+end
+"An array with undefined elements. Inside `_serial` its memory is used again after the enclosing `_with_tmp`, which must not return it."
+function _tmp(::Type{T}, dims::Vararg{Int,N}) where {T,N}
+    t = isbitstype(T) ? _own_work() : nothing; t === nothing && return Array{T,N}(undef, dims)
+    n = cld(prod(dims) * sizeof(T), 8); k = (t.used += 1)
+    k > length(t.stack) && push!(t.stack, Float64[])
+    length(t.stack[k]) < n && (t.stack[k] = Vector{Float64}(undef, max(n, 64)))
+    unsafe_wrap(Array, Ptr{T}(pointer(t.stack[k])), dims)
+end
+_is_serial() = _SERIAL[] !== nothing
+"Threads that a function of the package may use: all, or one inside `_serial`."
+_nthreads() = _is_serial() ? 1 : Threads.nthreads()
+
+"""
+`Threads.@spawn` inside `@sync`, which runs the expression at once inside `_serial`. The task itself is not returned. As in a task, the compiler does
+not look into the expression from outside (see `_ifma_call`).
+"""
+macro _spawn(ex)
+    f = gensym(:f)
+    esc(:(let $f = () -> $ex; $_is_serial() ? Base.inferencebarrier($f)() : Threads.@spawn $f(); nothing; end))
+end
+
+"`Threads.@threads` on ranges of the iterations, which is a plain loop inside `_serial`."
+macro _threads(loop)
+    loop isa Expr && loop.head === :for && loop.args[1].head === :(=) || throw(ArgumentError("@_threads needs a loop over one range"))
+    i, r = loop.args[1].args
+    :(_threaded_loop($(esc(Expr(:->, :sub, Expr(:block, Expr(:for, Expr(:(=), i, :sub), loop.args[2]), nothing)))), $(esc(r))))
+end
+function _threaded_loop(f::F, r) where {F}
+    n = min(_nthreads(), length(r))
+    n <= 1 && return (isempty(r) || Base.inferencebarrier(f)(r); nothing)
+    @sync for c in Iterators.partition(r, cld(length(r), n)); Threads.@spawn f(c); end
+    nothing
+end
+
 const _MIN_WORK = 10_000        # below this many element operations, run serially
 
 """
@@ -8,11 +62,11 @@ Split the lower-triangular columns 1:M (column j costs ∝ M − j + 1) into 4·
 and call f(block) in parallel. Splitting the columns by count gives the first thread about twice its share.
 """
 function _foreach_tri_cols(f, M::Int)
-    nt = Threads.nthreads()
+    nt = _nthreads()
     (nt == 1 || M < 2nt) && return (M >= 1 && f(1:M); nothing)
     nb = 4nt; next = Threads.Atomic{Int}(1)
     @sync for _ in 1:nt
-        Threads.@spawn while (b = Threads.atomic_add!(next, 1)) <= nb
+        @_spawn while (b = Threads.atomic_add!(next, 1)) <= nb
             c1, c2 = _wsplit(1, M, M, nb, b)
             c2 >= c1 && f(c1:c2)
         end
@@ -27,9 +81,9 @@ thread has started (all busy with other tasks) and runs no other task meanwhile 
 chunks are the same either way, so the results are too.
 """
 function _foreach_chunk(f, r::AbstractUnitRange)
-    n = min(Threads.nthreads(), length(r))
+    n = min(_nthreads(), length(r))
     _CHUNK_HELP[] || _CHUNK_SCOPE[] || return @sync for c in Iterators.partition(r, cld(length(r), n))
-        Threads.@spawn f(c)
+        @_spawn f(c)
     end
     cs = collect(Iterators.partition(r, cld(length(r), n)))
     _help_first(c -> f(cs[c]), length(cs))
@@ -65,7 +119,7 @@ function _help_first(g, nc::Int)
             end
         end
     end
-    for _ in 2:nc; Threads.@spawn take(); end
+    for _ in 2:nc; @_spawn take(); end
     take()
     _help_wait(done, nc)
     err[] == 0 || throw(errs[1])
@@ -148,7 +202,7 @@ release_task_refs() = (Threads.@threads :static for _ in 1:Threads.nthreads(); e
 # The residue products run one dgemm per (prime, block) in Julia tasks with one BLAS thread each.
 function _with_blas_threads(f, n::Int)
     old = BLAS.get_num_threads()
-    n == old && return f()
+    (n == old || _is_serial()) && return f()                       # the number is the same for all tasks: `batch_map` sets it once
     BLAS.set_num_threads(n)
     try
         f()
@@ -158,7 +212,7 @@ function _with_blas_threads(f, n::Int)
 end
 
 "Call f on row chunks of r in parallel (serially if the work per row w is small)."
-_par_rows(f, r, w) = Threads.nthreads() == 1 || length(r) * w < 2_MIN_WORK ? f(r) : _foreach_chunk(f, r)
+_par_rows(f, r, w) = _nthreads() == 1 || length(r) * w < 2_MIN_WORK ? f(r) : _foreach_chunk(f, r)
 
 _free!(ws) = nothing
 
@@ -182,6 +236,11 @@ function _with_work(f::F, n::Int) where {F}
     if 8n > Sys.total_memory() ÷ _WORK_PART[]
         w = _calloc_array(Float64, n)
         try; return f(w); finally; _free_array!(w); end
+    end
+    t = _own_work()
+    if t !== nothing                                            # the block of this task, not shared
+        w = length(t.w) >= n ? t.w : Vector{Float64}(undef, n); t.w = Float64[]
+        try; return GC.@preserve w f(w); finally; length(w) >= length(t.w) && (t.w = w); end
     end
     old = @lock _WORK_LOCK (x = _WORK[].value; _WORK[] = WeakRef(nothing); x)
     w = old isa Vector{Float64} && length(old) >= n ? old : Vector{Float64}(undef, n)

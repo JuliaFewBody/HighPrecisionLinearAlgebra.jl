@@ -350,9 +350,9 @@ end
 
 function _ifma_res!(bk, A, lo, P, e, cp::_IfmaParams)
     Mr = size(A, 1) - lo + 1
-    n = min(Threads.nthreads(), Mr)
+    n = min(_nthreads(), Mr)
     @sync for rows in Iterators.partition(1:Mr, cld(Mr, n))
-        Threads.@spawn _ifma_res_rows!(bk, A, lo, P, e, cp, rows, zeros(UInt64, max(cp.n52, 3 * 16)))
+        @_spawn _ifma_res_rows!(bk, A, lo, P, e, cp, rows, zeros(UInt64, max(cp.n52, 3 * 16)))
     end
     nothing
 end

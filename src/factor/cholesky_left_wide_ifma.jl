@@ -14,7 +14,7 @@ function _chol_left_wide_ifma!(A, eL, nb::Int, wc::_WideIfma{D}, work::Vector{Fl
     lo, hi = (_take!(work, o, UInt64, M + _IF_PAD + _IF_GOFF, nb + 8, nm) for _ in 1:2)
     op = o[]; o[] += _panel_size(Val(D), Mp >> 3, nb)
     bk = _LeftIfma(wc.cp, lo, hi, [_take!(work, o, UInt64, 16, 16t, nm) for t in 1:T], [_take!(work, o, UInt64, 6 * M * cld(nb, 6)) for _ in 1:nm], _IfmaTmp[])
-    G = _IfmaSums(lo, hi, _IF_GOFF); bufs = [_wide_scratch(D, nm, sw) for _ in 1:Threads.nthreads()]; tr = _WideTriangle{D}(sw); ev = zeros(Int, Mp)
+    G = _IfmaSums(lo, hi, _IF_GOFF); bufs = [_wide_scratch(D, nm, sw) for _ in 1:_nthreads()]; tr = _WideTriangle{D}(sw); ev = zeros(Int, Mp)
     for j1 in 1:nb:M
         j2 = min(j1 + nb - 1, M); w = j2 - j1 + 1; ng = (Mp - j1 + 1) >> 3; F = _IfmaFactor(bk.LT, j1 - 1)
         copyto!(fill!(ev, 0), 1, eL, j1, M - j1 + 1)

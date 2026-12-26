@@ -17,9 +17,9 @@
 # `_frob(C)` and has its own norms) gave other λ and X bits (graded values 10^(−k/2), n = 80; same iterations).
 function _colreduce(f, op, A::AbstractMatrix, init::Float64)
     n = size(A, 2)
-    (Threads.nthreads() == 1 || length(A) < 4096) && return foldl(op, (f(j) for j in 1:n); init)
+    (_nthreads() == 1 || length(A) < 4096) && return foldl(op, (f(j) for j in 1:n); init)
     v = Vector{Float64}(undef, n)
-    Threads.@threads for j in 1:n
+    @_threads for j in 1:n
         v[j] = f(j)
     end
     foldl(op, v; init)
@@ -71,7 +71,7 @@ _eps_of(A::AbstractMatrix{T}) where {T} = Float64(eps(T))
 "I − G as a new matrix."
 function _I_minus(G::AbstractMatrix)                    # I − G, threaded over columns
     R = similar(G)
-    Threads.@threads for j in axes(G, 2)
+    @_threads for j in axes(G, 2)
         @inbounds for i in axes(G, 1); R[i, j] = i == j ? 1 - G[i, j] : -G[i, j]; end
     end
     R
@@ -91,7 +91,7 @@ _half(x::BigFloat) = x / 2
 _half(x) = x * 0.5
 function _sym(C::AbstractMatrix{T}, half::F=_div2) where {T,F}
     n = LinearAlgebra.checksquare(C); S = similar(C)
-    Threads.@threads for j in 1:n
+    @_threads for j in 1:n
         @inbounds for i in 1:j
             x = i == j ? C[i, i] : half(C[i, j] + C[j, i])
             S[i, j] = x
@@ -138,7 +138,7 @@ end
 "λᵢ = xᵢᵀ A xᵢ / xᵢᵀ B xᵢ for the columns of X."
 function _rayleigh!(λ, A, B, X)
     AX = mul_ozaki(A, X); BX = B === nothing ? X : mul_ozaki(B, X)
-    Threads.@threads for i in axes(X, 2)
+    @_threads for i in axes(X, 2)
         s = zero(λ[1]); r = zero(s)
         for k in axes(X, 1); s += X[k, i] * AX[k, i]; r += X[k, i] * BX[k, i]; end
         λ[i] = s / r
@@ -327,7 +327,7 @@ const _E_TILE = 32
 # With mx, also max|Float64(eᵢⱼ)| over all entries (as `_maxabs(E)`; the maximum does not depend on the order), else 0.
 function _eig_E_tiles!(E, S, R, λ, δ, n, prec, mx::Bool=false)
     b = _E_TILE; nb = cld(n, b); λf = Float64.(λ); m = zeros(cld(nb, 2))
-    Threads.@threads for t in 1:cld(nb, 2)
+    @_threads for t in 1:cld(nb, 2)
         w = prec === nothing ? nothing : (BigFloat(; precision=prec), BigFloat(; precision=prec))
         m[t] = _eig_E_tile!(E, S, R, λ, λf, δ, t, b, n, w, mx)
         nb + 1 - t != t && (m[t] = max(m[t], _eig_E_tile!(E, S, R, λ, λf, δ, nb + 1 - t, b, n, w, mx)))
@@ -378,7 +378,7 @@ _bf_mat(prec, m, n) = BigFloat[BigFloat(; precision=prec) for _ in 1:m, _ in 1:n
 
 "Apply f to each element of C (in place), threaded over columns."
 function _bf_each!(f::F, C::Matrix{BigFloat}) where {F}
-    Threads.@threads for j in axes(C, 2)
+    @_threads for j in axes(C, 2)
         @inbounds for i in axes(C, 1); f(C, i, j); end
     end
     C
@@ -417,7 +417,7 @@ _I_minus!(G::Matrix{BigFloat}) =
 column order as `_frob`, so the same Float64. Before, `_frob` read G again (BigFloat 512, M = 2000: 0.06 s an iteration).
 """
 function _I_minus_frob!(G::Matrix{BigFloat}, s::Vector{Float64})
-    Threads.@threads for j in axes(G, 2)
+    @_threads for j in axes(G, 2)
         a = 0.0
         @inbounds for i in axes(G, 1)
             x = G[i, j]; i == j ? _mpfr_si_sub!(x, 1, x) : _mpfr_neg!(x, x); a += _f64(x)^2
@@ -432,7 +432,7 @@ end
 `_frob` (the same order, so the same Float64), instead of a new I − G and two more passes.
 """
 function _I_minus_frob!(G::AbstractMatrix, s::Vector{Float64}=zeros(size(G, 2)))
-    Threads.@threads for j in axes(G, 2)
+    @_threads for j in axes(G, 2)
         a = 0.0
         @inbounds for i in axes(G, 1)
             x = i == j ? 1 - G[i, j] : -G[i, j]; G[i, j] = x; a += Float64(x)^2
@@ -445,7 +445,7 @@ end
 "`_sym(C, _half)` in place for BigFloat: C[i, j] = C[j, i] = (C[i, j] + C[j, i]) / 2 (each pair by the task of column max(i, j))."
 function _sym!(C::Matrix{BigFloat})
     n = LinearAlgebra.checksquare(C)
-    Threads.@threads for j in 1:n
+    @_threads for j in 1:n
         @inbounds for i in 1:j-1
             x = C[i, j]; _mpfr_add!(x, x, C[j, i]); _mpfr_div_si!(x, x, 2); mpfr_set!(C[j, i], x)
         end
@@ -494,7 +494,7 @@ end
 function _rayleigh!(λ, A, B, X, w::_EigWork)
     AX = _mul_into!(w.AX, A, X); BX = B === nothing ? X : _mul_into!(w.BX, B, X)
     prec = precision(BigFloat)
-    Threads.@threads for i in axes(X, 2)
+    @_threads for i in axes(X, 2)
         s = BigFloat(0; precision=prec); r = BigFloat(0; precision=prec); t = BigFloat(; precision=prec)
         @inbounds for k in axes(X, 1)
             _mpfr_mul!(t, X[k, i], AX[k, i]); _mpfr_add!(s, s, t)
@@ -563,7 +563,7 @@ function _svd_fg!(Fm::AbstractMatrix{T}, Gm::AbstractMatrix{T}, Tt, R, S, σ::Ab
     n = length(σ); b = _FG_TILE; nb = cld(n, b); τ = max(δ, τ)
     σf = Float64.(σ); q = [x * x for x in σ]; m = zeros(cld(nb, 2))
     f = _nearest(Fm) ? _f64 : Float64
-    Threads.@threads for t in 1:cld(nb, 2)
+    @_threads for t in 1:cld(nb, 2)
         w = _fg_work(T)
         m[t] = _svd_fg_tile!(Fm, Gm, Tt, R, S, σ, q, σf, δ, τ, t, b, w, mx, f)
         nb + 1 - t != t && (m[t] = max(m[t], _svd_fg_tile!(Fm, Gm, Tt, R, S, σ, q, σf, δ, τ, nb + 1 - t, b, w, mx, f)))
@@ -686,7 +686,7 @@ end
 
 "σᵢ = uᵢᵀ A vᵢ / ((uᵢᵀuᵢ + vᵢᵀvᵢ) / 2), the last step of `svd_refine` (AV = A V)."
 function _svd_final!(σ, U, V, AV, m, n)
-    Threads.@threads for i in 1:n
+    @_threads for i in 1:n
         t = zero(σ[1]); uu = zero(t); vv = zero(t)
         for k in 1:m; t += U[k, i] * AV[k, i]; uu += U[k, i] * U[k, i]; end
         for k in 1:n; vv += V[k, i] * V[k, i]; end
@@ -698,7 +698,7 @@ end
 # BigFloat: the sums in place (the same operations).
 function _svd_final!(σ::Vector{BigFloat}, U, V, AV, m, n)
     prec = precision(BigFloat)
-    Threads.@threads for i in 1:n
+    @_threads for i in 1:n
         t = BigFloat(0; precision=prec); uu = BigFloat(0; precision=prec); vv = BigFloat(0; precision=prec)
         x = BigFloat(; precision=prec)
         @inbounds for k in 1:m
@@ -1089,7 +1089,7 @@ end
 "The correction E of `_eigen_general`: Eᵢⱼ from `_block_sylv` for the blocks i ≠ j, zero diagonal blocks."
 function _block_corrections(W::Matrix{T}, blocks::Vector{UnitRange{Int}}) where {T}
     n = size(W, 1); E = _zeros_like(W, n, n)
-    Threads.@threads for jb in eachindex(blocks)
+    @_threads for jb in eachindex(blocks)
         bj = blocks[jb]
         for bi in blocks
             bi == bj && continue

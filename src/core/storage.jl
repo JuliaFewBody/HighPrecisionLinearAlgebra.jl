@@ -58,10 +58,10 @@ sympacked_elbytes(prec::Integer=precision(BigFloat)) = 8 * _sym_stride(prec)
 function _zerobuf!(buf::Vector{UInt64})
     n = length(buf); base = pointer(buf)
     GC.@preserve buf begin
-        if n < 1 << 18 || Threads.nthreads() == 1
+        if n < 1 << 18 || _nthreads() == 1
             fill!(buf, 0)
         else
-            @sync for c in Iterators.partition(0:n-1, cld(n, 4Threads.nthreads()))
+            @sync for c in Iterators.partition(0:n-1, cld(n, 4_nthreads()))
                 Threads.@spawn ccall(:memset, Ptr{Cvoid}, (Ptr{Cvoid}, Cint, Csize_t), base + 8 * $(first(c)), 0, 8 * $(length(c)))
             end
         end
@@ -114,7 +114,7 @@ _copybuf!(dst::Vector{UInt64}, Q::SymPacked) = (spilled(Q) ? _readbuf!(dst, Q) :
 
 "Copy in parallel chunks (pages of the new buffer are placed on the NUMA node of the thread that writes them)."
 function _pcopyto!(dst::Vector{UInt64}, src::Vector{UInt64})
-    n = length(src); nt = Threads.nthreads()
+    n = length(src); nt = _nthreads()
     (nt == 1 || n < (1 << 22)) && return copyto!(dst, src)
     @sync for c in Iterators.partition(1:n, cld(n, 4nt))
         Threads.@spawn copyto!(dst, first(c), src, first(c), length(c))
@@ -129,7 +129,7 @@ from a hard disk seek).
 """
 function _readbuf!(dst::Vector{UInt64}, P::SymPacked)
     length(dst) == length(P.buf) || throw(DimensionMismatch("storage sizes differ"))
-    n = sizeof(dst); nt = Threads.nthreads()
+    n = sizeof(dst); nt = _nthreads()
     if nt > 1 && n >= (1 << 28) && _resident_fraction(P.buf) >= 0.95
         cs = cld(cld(n, 4nt), 4096) * 4096
         GC.@preserve dst @sync for off in 0:cs:n-1
@@ -237,7 +237,7 @@ function _bf_renew!(A::AbstractArray{BigFloat})
             end
         end
     end
-    nt = Threads.nthreads()
+    nt = _nthreads()
     if nt == 1 || n < 2048
         f(1:n)
     else
@@ -350,10 +350,10 @@ free!(P::PackedMatrix) = (isempty(P.buf) || Libc.free(pointer(P.buf)); P.buf = U
 function _initbuf!(buf::Vector{UInt64}, stride::Int, prec::Int)
     n = length(buf) ÷ stride; base = pointer(buf)
     GC.@preserve buf begin
-        if n < 1 << 15 || Threads.nthreads() == 1
+        if n < 1 << 15 || _nthreads() == 1
             _initbuf_range!(base, stride, prec, 0, n - 1)
         else
-            @sync for c in Iterators.partition(0:n-1, cld(n, 4Threads.nthreads()))
+            @sync for c in Iterators.partition(0:n-1, cld(n, 4_nthreads()))
                 Threads.@spawn _initbuf_range!(base, stride, prec, $(first(c)), $(last(c)))
             end
         end

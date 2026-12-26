@@ -172,9 +172,9 @@ InexactError if a sum would leave the Int32 accumulator).
 """
 function _int8_gemm!(::Val{:cpu}, G::Array{Int32,3}, dA::Array{Int8,3}, dB::Array{Int8,3}, kr::UnitRange{Int})
     Mp = size(dA, 2); Np = size(dB, 2); nm = size(dA, 3)
-    rbs = collect(Iterators.partition(1:Mp, cld(Mp, _gemm_split(nm, Threads.nthreads(), Mp))))
+    rbs = collect(Iterators.partition(1:Mp, cld(Mp, _gemm_split(nm, _nthreads(), Mp))))
     @sync for m in 1:nm, rb in rbs
-        Threads.@spawn begin
+        @_spawn begin
             g = BLAS.gemm('T', 'N', Float64.(view(dA, kr, rb, m)), Float64.(view(dB, kr, :, m)))
             @inbounds for j in 1:Np, (r, i) in enumerate(rb)
                 G[i, j, m] = Int32(g[r, j])
@@ -194,7 +194,7 @@ ps are the moduli, the first nd of them ≤ 256:
 function _int8_pack!(X8::Array{Int8,3}, F::AbstractArray{Float64,3}, n::Int, K::Int, ps::Vector{Float64}, nd::Int;
                      neg::Bool=false)
     s = neg ? -1.0 : 1.0
-    Threads.@threads for m in 1:length(ps)
+    @_threads for m in 1:length(ps)
         t = m <= nd ? m : nd + 3(m - nd) - 2; pm = ps[m]
         @inbounds for j in 1:size(X8, 2)
             if j > n
@@ -222,7 +222,7 @@ moduli ≤ 256; for a wide prime Σ r_a r_b = 2^14·HH + 2^7·(SS − HH − LL)
 (Karatsuba). In Float64, exact: |·| ≤ K·8190² < 2^53 over all chunks (`_int8_params`).
 """
 function _int8_gather!(G::Array{Float64,3}, G32::Array{Int32,3}, nd::Int, add::Bool)
-    Threads.@threads for m in 1:size(G, 3)
+    @_threads for m in 1:size(G, 3)
         g = view(G, :, :, m)
         if m <= nd
             x = view(G32, :, :, m)
@@ -248,7 +248,7 @@ function _int8_blocks!(f::F, tmps, M1::Int, nc::Int) where {F}
     nrj = cld(M1, _CRT_RB); njobs = nc * nrj
     next = Threads.Atomic{Int}(1)
     @sync for slot in 1:min(length(tmps), njobs)
-        Threads.@spawn begin
+        @_spawn begin
             tmp = tmps[slot]
             while (q = Threads.atomic_add!(next, 1)) <= njobs
                 j = (q - 1) ÷ nrj + 1; i1 = ((q - 1) % nrj) * _CRT_RB + 1
@@ -274,7 +274,7 @@ function _gemm_ozaki_int8!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::Abstra
     M1, K = size(A); N = size(B, 2)
     bits = _nbits(C); cp, nd, offA, offB = _int8_params(_input_bits(A, B, bits, K), K; mixed)
     nm = length(cp.p); ns = 3nm - 2nd                                  # Int8 gemms: nd + 3(nm − nd)
-    nt = Threads.nthreads(); wc = min(wc, N)
+    nt = _nthreads(); wc = min(wc, N)
     rts = [_ResTmp(cp, K) for _ in 1:nt]; tmps = [_CrtTmp(cp, bits) for _ in 1:nt]
     Kp = 4cld(K, 4); Mp = 4cld(M1, 4); Np = 4cld(wc, 4)                  # padded with zero residues
     kmax = _INT8_KMAX[]; kchunks = [k0+1:min(k0 + kmax, Kp) for k0 in 0:kmax:Kp-1]

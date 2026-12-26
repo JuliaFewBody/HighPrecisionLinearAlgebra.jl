@@ -146,7 +146,7 @@ end
 function _LuLeft(bits::Int, nb::Int, m::Int, n::Int, k::Int)
     has_sme() || throw(ArgumentError("SME residue products are not available (see has_sme)"))   # also loads the kernel
     max(m, n) < 2^22 || throw(ArgumentError("matrix too large for the SME path"))     # |Σ| < k·2^30 < 2^53 (`_umod`)
-    cp = _crt_params(bits, k; pbits=16); nm = length(cp.p); nt = Threads.nthreads()
+    cp = _crt_params(bits, k; pbits=16); nm = length(cp.p); nt = _nthreads()
     nbp = _SME_NR * cld(nb, _SME_NR)
     Bp = [_calloc_array(Int16, nbp * 4(cld(k, 4) + 1)) for _ in 1:nm]
     Bp2 = [_calloc_array(Int16, nbp * 4(cld(k, 4) + 1)) for _ in 1:nm]
@@ -204,7 +204,7 @@ function _lj_pack_vs!(Bs::_ResStore, Bp::Vector{Vector{Int16}}, vec::F, nv::Int,
             end
         end
     end
-    nq = np * nm; nt = min(Threads.nthreads(), nq, max(1, (nq * kg) >> 11))
+    nq = np * nm; nt = min(_nthreads(), nq, max(1, (nq * kg) >> 11))
     if nt > 1
         @sync for t in 1:nt
             Threads.@spawn for q in t:nt:nq; pack(q); end
@@ -283,7 +283,7 @@ function _lu_swap_G!(G::Array{Int64,3}, ipiv::Vector{Int}, j1::Int, j2::Int, nco
         end
     end
     nm = size(G, 3)
-    if Threads.nthreads() > 1 && (j2 - j1 + 1) * ncol * nm >= 1 << 14
+    if _nthreads() > 1 && (j2 - j1 + 1) * ncol * nm >= 1 << 14
         @sync for m in 1:nm; Threads.@spawn swp(m); end
     else
         foreach(swp, 1:nm)
@@ -313,7 +313,7 @@ function _lu_swap_res!(st::_ResStore, ipiv::Vector{Int}, j1::Int, j2::Int)
             end
         end
     end
-    if Threads.nthreads() > 1 && (j2 - j1 + 1) * ng * nm >= 1 << 14
+    if _nthreads() > 1 && (j2 - j1 + 1) * ng * nm >= 1 << 14
         @sync for m in 1:nm; Threads.@spawn swp(m); end
     else
         foreach(swp, 1:nm)
@@ -448,7 +448,7 @@ rows of the panel, then the unit lower solve; from badfrom[c] for a column whose
 above their column's scale mark the column (`bad`); then the residues of U[s1:s2, c].
 """
 function _lu_rowpart_panel!(A, lk::_LuLeft, G0, prow, s1, s2, j1, j2, fU, eU, bad, badfrom, use0::Bool)
-    cp = lk.cp; nt = Threads.nthreads(); c1 = s2 + 1; nc = j2 - s2; w = s2 - s1 + 1
+    cp = lk.cp; nt = _nthreads(); c1 = s2 + 1; nc = j2 - s2; w = s2 - s1 + 1
     W = _URows(A, prow)                                       # W[c, k] = A[prow[k], c]
     if use0
         nb64 = cld(nc, _CRT_RB); njobs = w * nb64; next = Threads.Atomic{Int}(1)
@@ -496,7 +496,7 @@ a new scale at the end, those of the next panel stay marked (the part of its P0 
 earlier rows with the old scale).
 """
 function _lu_rowpart!(A, lk::_LuLeft, j1, j2, sw, cn, cr, gb0::Bool, fU, eU, bad, badfrom, pend, times)
-    m, n = size(A); nt = Threads.nthreads(); cp = lk.cp; jobs = lk.jobs; GB = lk.Gc; GP = lk.GP
+    m, n = size(A); nt = _nthreads(); cp = lk.cp; jobs = lk.jobs; GB = lk.Gc; GP = lk.GP
     Us = lk.U; Ls = lk.L; c1 = j2 + 1; nsb = cld(j2 - j1 + 1, sw); pr = _lu_pr(sw)
     run!(jobs, key) = (isempty(jobs) || (_sme_start!(jobs); _sme_add!(times, key, _sme_wait!())); nothing)
     At = transpose(A); v = Val(A[1, 1] isa MultiFloat)
@@ -609,7 +609,7 @@ end
 function _lu_recon_cols!(A, lk::_LuLeft, e, fU, s1, s2, j1, m, zs::F) where {F}
     w = s2 - s1 + 1; nrb = cld(m - j1 + 1, _CRT_RB); njobs = w * nrb
     next = Threads.Atomic{Int}(1)
-    _lu_par(min(Threads.nthreads(), njobs)) do slot
+    _lu_par(min(_nthreads(), njobs)) do slot
         begin
             tmp = lk.tmps[slot]
             while (q = Threads.atomic_add!(next, 1)) <= njobs

@@ -64,7 +64,7 @@ multiple of 8 up to `_SWEEP_TERMS`).
 function _wide_sweeps!(b::AbstractVector{WideFloat{D}}, L::_WideLower{D}, nb::Int, forward::Bool) where {D}
     M = length(b)
     M >= _SWEEP_MIN && nb % 8 == 0 && nb <= _SWEEP_TERMS && !(L isa WidePacked && spilled(L)) || return false
-    G = cld(M, 8); w = nb >> 3; B = cld(G, w); nt = clamp(M * M ÷ 2_MIN_WORK, 1, min(Threads.nthreads(), cld(G, 8)))
+    G = cld(M, 8); w = nb >> 3; B = cld(G, w); nt = clamp(M * M ÷ 2_MIN_WORK, 1, min(_nthreads(), cld(G, 8)))
     zero_ = zero(WideFloat{D}).c; rows(g) = min(8, M - 8(g - 1)); eight(g, j) = _wide_eight(Val(D), L, 8(g - 1), rows(g), j)
     X = [WideFloats.join_lanes(ntuple(l -> 8(g - 1) + l <= M ? b[8(g-1)+l].c : zero_, Val(8))) for g in 1:G]
     dinv = Vector{WideFloat{D}}(undef, M); bufs = [Vector{_WCore8{D}}(undef, _SWEEP_TERMS + 8) for _ in 1:nt]
@@ -150,7 +150,7 @@ function _wide_sweeps!(b::AbstractVector{WideFloat{D}}, L::_WideLower{D}, nb::In
             _lu_bwait(reset!, bar)
         end
     end
-    nt == 1 ? work(1) : (@sync for t in 1:nt; Threads.@spawn work(t); end)
+    nt == 1 ? work(1) : (@sync for t in 1:nt; @_spawn work(t); end)
     for g in 1:G, l in 1:rows(g); @inbounds b[8(g-1)+l] = WideFloat{D}(WideFloats.lane(X[g], l)); end
     true
 end
@@ -165,7 +165,7 @@ function _trsm_leaf_wide!(Y, L, k1::Int, k2::Int, ::Val{D}) where {D}
     n = k2 - k1 + 1; N = size(Y, 2); G = cld(N, 8)
     l8 = Matrix{_WCore8{D}}(undef, n, n)                            # l8[k, i]: L[i, k] in eight lanes; on the diagonal its inverse
     _leaf_lanes!(l8, L, k1, n, i -> @inbounds inv(L[i, i]))
-    nt = clamp(n * n * N ÷ 2_MIN_WORK, 1, min(Threads.nthreads(), G)); next = Threads.Atomic{Int}(1); chunk = max(1, G ÷ 8nt)
+    nt = clamp(n * n * N ÷ 2_MIN_WORK, 1, min(_nthreads(), G)); next = Threads.Atomic{Int}(1); chunk = max(1, G ÷ 8nt)
     function work()
         x = Vector{_WCore8{D}}(undef, n)
         while (g0 = Threads.atomic_add!(next, chunk)) <= G
@@ -175,7 +175,7 @@ function _trsm_leaf_wide!(Y, L, k1::Int, k2::Int, ::Val{D}) where {D}
             GC.safepoint()
         end
     end
-    nt == 1 ? work() : (@sync for _ in 1:nt; Threads.@spawn work(); end)
+    nt == 1 ? work() : (@sync for _ in 1:nt; @_spawn work(); end)
     nothing
 end
 "l8[k, i]: L[k1 - 1 + i, k1 - 1 + k] in eight lanes, k < i <= n, and dinv(i) on the diagonal."

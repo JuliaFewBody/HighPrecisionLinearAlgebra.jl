@@ -92,14 +92,14 @@ end
 
 "Run f(b) for b = 1:n, in parallel when `par` (blocks taken in turn by nthreads tasks)."
 function _mv_foreach(f::F, n::Int, par::Bool) where {F}
-    nt = min(Threads.nthreads(), n)
+    nt = min(_nthreads(), n)
     if !par || nt <= 1
         for b in 1:n; f(b); end
         return nothing
     end
     next = Threads.Atomic{Int}(1)
     @sync for _ in 1:nt
-        Threads.@spawn while (b = Threads.atomic_add!(next, 1)) <= n
+        @_spawn while (b = Threads.atomic_add!(next, 1)) <= n
             f(b)
         end
     end
@@ -118,7 +118,7 @@ function _hp_mv!(y::StridedVector{T}, A, x, α, β) where {T}
     end
     nrb, nkb = _mv_blocks(M, K)
     kc = cld(K, nkb)
-    par = Threads.nthreads() > 1 && Float64(M) * K * (T === BigFloat ? 8 : 1) >= _MIN_WORK
+    par = _nthreads() > 1 && Float64(M) * K * (T === BigFloat ? 8 : 1) >= _MIN_WORK
     rows(r) = (r - 1) * _MV_RB + 1 : min(r * _MV_RB, M)
     if nkb == 1
         _mv_foreach(nrb, par) do r

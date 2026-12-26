@@ -48,7 +48,7 @@ function _LuWide(bk::F, A, ::Val{D}, nm::Int, h::Int) where {D,F}
     b = bk(h)
     _LuWide{D,typeof(b)}(m, n, h, eU, collect(1:m), b, _zero_panel(Val(D), Mp >> 3, n), zeros(Int, m, cld(n, sw)), _zero_panel(Val(D), Np >> 3, n),
                zeros(Int64, 8 * (D + 1) * sw * (Mp >> 3)), zeros(8 * D * sw * (Mp >> 3)), zeros(D, sw, sw), zeros(D, sw, sw), zeros(D + 1, sw), zeros(Int, sw),
-               [zeros(8 * (nm * sw + D * sw + nm + D + 4)) for _ in 1:Threads.nthreads()])
+               [zeros(8 * (nm * sw + D * sw + nm + D + 4)) for _ in 1:_nthreads()])
 end
 function _LuDgemm(::Val{D}, cp, m::Int, n::Int, nb::Int, h::Int) where {D}
     Mp = 8cld(m, 8); Np = 8cld(n, 8); nm = length(cp.p)
@@ -67,8 +67,8 @@ function _lu_wide_products!(b::_LuDgemm, lower::Bool, inner::Bool, rows, cols, k
     (isempty(ks) || isempty(rows) || isempty(cols)) && return nothing
     Fa, Fb = lower ? (b.FL, b.FU) : (b.FU, b.FL); G = inner ? b.Gu : b.G
     nm = size(G, 3); nr = length(rows)
-    @sync for m in 1:nm, rb in Iterators.partition(1:nr, 8cld(nr, 8 * _gemm_split(nm, Threads.nthreads(), nr)))
-        Threads.@spawn _residue_gemm!(view(G, g0 .+ rb, c0 .+ (1:length(cols)), m), view(Fa, ks, first(rows) - 1 .+ rb, m), view(Fb, ks, cols, m), add ? 1.0 : 0.0)
+    @sync for m in 1:nm, rb in Iterators.partition(1:nr, 8cld(nr, 8 * _gemm_split(nm, _nthreads(), nr)))
+        @_spawn _residue_gemm!(view(G, g0 .+ rb, c0 .+ (1:length(cols)), m), view(Fa, ks, first(rows) - 1 .+ rb, m), view(Fb, ks, cols, m), add ? 1.0 : 0.0)
     end
     nothing
 end
@@ -176,7 +176,7 @@ end
 "Factor the sub-panel s1:s2 (rows from s1 on) with partial pivoting."
 function _lu_wide_factor!(w::_LuWide{D}, ipiv, s1::Int, s2::Int) where {D}
     sw = s2 - s1 + 1; gr = (s1-1)>>3+1:cld(w.m, 8)
-    parts = collect(Iterators.partition(gr, cld(length(gr), clamp(length(gr) ÷ 4, 1, Threads.nthreads())))); nt = length(parts)      # (assigned once: the closures use it)
+    parts = collect(Iterators.partition(gr, cld(length(gr), clamp(length(gr) ÷ 4, 1, _nthreads())))); nt = length(parts)      # (assigned once: the closures use it)
     res = fill((0, -1.0), nt); ok = Ref(true)
     function step!(c)                                                # the last task to arrive
         c > sw && return nothing
@@ -196,7 +196,7 @@ function _lu_wide_factor!(w::_LuWide{D}, ipiv, s1::Int, s2::Int) where {D}
         work(1, nothing)
     else
         bar = _Barrier(nt)
-        @sync for t in 1:nt; Threads.@spawn work(t, bar); end
+        @sync for t in 1:nt; @_spawn work(t, bar); end
     end
     ok[]
 end

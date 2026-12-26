@@ -55,7 +55,7 @@ end
 "As `_gemm_2m!`: C = [Re, Im] (M × 2N) ± the complex product of A = [Re, Im] (M × 2K) and B = [Re, Im] (K × 2N)."
 _gemm_2m_ifma!(C::Matrix, A::Matrix, B::Matrix, sub::Bool) = _gemm_2m_ifma!(C, A, B, sub, Val(_WIDE_SIZES[_wide_size(_nbits(C))]))
 function _gemm_2m_ifma!(C::Matrix, A::Matrix, B::Matrix, sub::Bool, ::Val{D}) where {D}
-    M = size(C, 1); N = size(C, 2) ÷ 2; K = size(B, 1); nt = Threads.nthreads(); c = _ifma_2m(Val(D), K); w = c.w; nm = length(w.p)
+    M = size(C, 1); N = size(C, 2) ÷ 2; K = size(B, 1); nt = _nthreads(); c = _ifma_2m(Val(D), K); w = c.w; nm = length(w.p)
     nT = cld(M, 16); wc = min(192, 6cld(N, 6)); nct = wc ÷ 6; nB = cld(wc, 16); km = _IFMA_KMAX[]; kc = _ifma_kc(K, km)
     bufs = [zeros(8 * (D + 3)) for _ in 1:nt]; eA = zeros(Int, M); eB = zeros(Int, wc)
     chunks = collect(Iterators.partition(1:nT, cld(nT, clamp(cld(_IFMA_TASKS[] * nt, 2nm), 1, nT))))
@@ -75,7 +75,7 @@ function _gemm_2m_ifma!(C::Matrix, A::Matrix, B::Matrix, sub::Bool, ::Val{D}) wh
                     for q in r; ms, jt = divrem(q - 1, nct) .+ 1; s, m = divrem(ms - 1, nm) .+ 1; _wide_ifma_pack!(Bp[m, s], BT, m, jt, nc, K, (s - 1) * K); end
                 end
                 @sync for m in 1:nm, ch in chunks, (s, L, H) in ((1, Gl, Gh), (2, Hl, Hh))
-                    Threads.@spawn _ifma_gemm_chunk!(L, H, AT, Bp[m, s], m, ch, K, nct, kc, km, w.cp, (s - 1) * K)
+                    @_spawn _ifma_gemm_chunk!(L, H, AT, Bp[m, s], m, ch, K, nct, kc, km, w.cp, (s - 1) * K)
                 end
                 _2m_join_ifma!(Gl, Gh, Hl, Hh, nc, c)
                 _wide_ifma_recon!(C, _IfmaSums(Gl, Gh, 0), eA, eB, j0, nc, sub, w, nothing)
