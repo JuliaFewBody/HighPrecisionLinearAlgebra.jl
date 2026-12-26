@@ -20,12 +20,25 @@ end
     bad
 end
 
+const _SPARSE_TEAM = Ref(0)                 # threads that share one elimination; 0: chosen by `_team_size`
+
+"""
+Threads for the same eight matrices. One is best as long as the finished rows of all threads fit in their caches, or nearly so; with more data,
+threads that share the rows read much less from memory. With fewer groups of points than threads, the threads that are left help if there is
+enough work. More than eight threads for one elimination are slower again (measured on processors with a cache for each eight cores).
+"""
+function _team_size(b, S, nchunks)
+    _SPARSE_TEAM[] > 0 && return _SPARSE_TEAM[]
+    data = 64_nval(b) * (S.nval + S.nres) ÷ (40 << 20); spare = min(_nthreads() ÷ nchunks, S.ops * _nval(b) ÷ 200_000)
+    clamp(max(data, spare), 1, 8)
+end
+
 "Memory of one task: accumulators (cleared), values, and the pivots of a group."
 struct _SparseWork; w::Vector{_NT8}; v::Vector{_NT8}; piv::Vector{_NT8}; end
-function _SparseWork(b::_LazyArith, S::SparseElimination)
+function _SparseWork(b::_LazyArith, S::SparseElimination, v=Vector{_NT8}(undef, _nval(b) * (S.nval + S.nres)))
     w = Vector{_NT8}(undef, _nacc(b) * S.nslot); s = 64_nacc(b); z = _acc_zero(b)
     GC.@preserve w for k in 0:S.nslot-1; _store_vec(pointer(w) + s * k, z); end
-    _SparseWork(w, Vector{_NT8}(undef, _nval(b) * (S.nval + S.nres)), Vector{_NT8}(undef, 2_PIVOT_GROUP * _nval(b)))
+    _SparseWork(w, v, Vector{_NT8}(undef, 2_PIVOT_GROUP * _nval(b)))
 end
 
 "Eliminate eight matrices; par: the parameters as values. The results are the last S.nres values. Lanes with a zero pivot (modulo primes) are returned."
@@ -85,19 +98,83 @@ end
     nothing
 end
 
+"""
+Several threads that eliminate the same eight matrices: they share the finished rows, and with them the cache. Rows are given out in their
+order; a thread waits until the rows that it uses are finished, and until no row uses the places that it overwrites any more.
+"""
+struct _SparseTeam
+    works::Vector{_SparseWork}
+    done::Vector{Int32}         # done[i] == round: row i is finished
+    behind::Vector{Int}         # rows 1:behind[i] must be finished before row i is stored
+    next::Threads.Atomic{Int}
+    front::Threads.Atomic{Int}  # rows 1:front are finished
+    round::Base.RefValue{Int32}
+end
+function _SparseTeam(b::_LazyArith, S::SparseElimination, n::Int)
+    first_ = _SparseWork(b, S); works = [first_]
+    for _ in 2:n; w = _SparseWork(b, S, first_.v); push!(works, w); end
+    ng = length(S.group) - 1; behind = fill(S.group[max(1, ng + 1 - _VALUE_LAG)] - 1, length(S.piv))
+    for g in 1:ng, i in S.group[g]:S.group[g+1]-1; behind[i] = S.group[max(1, g - _VALUE_LAG)] - 1; end
+    _SparseTeam(works, zeros(Int32, length(S.piv)), behind, Threads.Atomic{Int}(1), Threads.Atomic{Int}(0), Ref(Int32(0)))
+end
+@inline _is_done(d::Ptr{Int32}, i, r) = unsafe_load(d, i, :acquire) == r
+@noinline function _wait_row(d::Ptr{Int32}, i::Int, r::Int32)
+    k = 0
+    while !_is_done(d, i, r)
+        k += 1
+        if k <= 2000; GC.safepoint(); ccall(:jl_cpu_pause, Cvoid, ())
+        else yield(); Libc.systemsleep(2e-5); end              # the thread with that row is perhaps not running: leave the processor to it
+    end
+end
+function _eliminate8!(b::_LazyArith, S::SparseElimination, team::_SparseTeam, par::Vector{_NT8})
+    team.next[] = 1; team.front[] = 0; team.round[] += Int32(1); bad = fill(Vec{8,Bool}(false), length(team.works))
+    @sync for t in eachindex(bad); @_spawn (bad[t] = _team_rows!(b, S, team, team.works[t], par)); end
+    reduce(|, bad)
+end
+function _team_rows!(b::B, S::SparseElimination, team::_SparseTeam, work::_SparseWork, par::Vector{_NT8}) where {B<:_LazyArith}
+    w, v, piv, done = work.w, work.v, work.piv, team.done; bad = Vec{8,Bool}(false); na = 64_nacc(b); nv = 64_nval(b); z = _acc_zero(b); r = team.round[]
+    GC.@preserve w v piv par done @inbounds begin
+        W = pointer(w) - na; V = pointer(v) - nv; P = pointer(par) - nv; Q = pointer(piv); F = pointer(done)
+        while (i = Threads.atomic_add!(team.next, 1)) <= length(S.piv)
+            for k in S.uptr[i]:S.uptr[i+1]-1; u = Int(S.use[k]); _is_done(F, u, r) || _wait_row(F, u, r); end
+            _eliminate_row!(b, S, i, W, V, P, na, nv)
+            f = team.front[]
+            if f < team.behind[i]
+                while f < team.behind[i]; f += 1; _is_done(F, f, r) || _wait_row(F, f, r); end
+                Threads.atomic_max!(team.front, f)
+            end
+            o = V + nv * (S.val[i] - S.pptr[i])
+            if i <= S.nrow
+                p = W + na * S.piv[i]; _store_vec(Q, _acc_round(b, _load_acc(b, p))); _store_vec(p, z)
+                bad = _neg_inv_group!(b, Q, 1, bad); s = _load_val(b, Q)
+                for q in S.pptr[i]:S.pptr[i+1]-1
+                    p = W + na * S.pcol[q]; _store_vec(o + nv * q, _value_mul(b, _acc_round(b, _load_acc(b, p)), s)); _store_vec(p, z)
+                end
+            else
+                for q in S.pptr[i]:S.pptr[i+1]-1; p = W + na * S.pcol[q]; _store_vec(o + nv * q, _acc_round(b, _load_acc(b, p))); _store_vec(p, z); end
+            end
+            for q in S.dptr[i]:S.dptr[i+1]-1; _store_vec(W + na * S.dcol[q], z); end
+            unsafe_store!(F, r, i, :release)
+        end
+    end
+    bad
+end
+_values(w::_SparseWork) = w
+_values(t::_SparseTeam) = t.works[1]
+
 "put(b, work, points, bad) after the elimination of each group of eight points, on all threads. arith(points): the arithmetic; get(k, j): parameter k of point j."
 function _eliminate_points(arith::F, get::G, put::H, S::SparseElimination, npoints::Int) where {F,G,H}
     chunks = [min.(j:j+7, npoints) for j in 1:8:npoints]; next = Threads.Atomic{Int}(1)
-    run_ = function ()
-        b = arith(chunks[1]); work = _SparseWork(b, S); par = Vector{_NT8}(undef, _nval(b) * S.npar); nv = 64_nval(b)
+    most = _team_size(arith(chunks[1]), S, length(chunks)); teams = min(length(chunks), cld(_nthreads(), most)); size_(t) = min(most, fld(_nthreads() + teams - t, teams))
+    run_ = function (t)
+        b = arith(chunks[1]); work = size_(t) > 1 ? _SparseTeam(b, S, size_(t)) : _SparseWork(b, S); par = Vector{_NT8}(undef, _nval(b) * S.npar); nv = 64_nval(b)
         while (c = Threads.atomic_add!(next, 1)) <= length(chunks)
             js = chunks[c]; b = arith(js)
             GC.@preserve par for k in 1:S.npar; _store_vec(pointer(par) + nv * (k - 1), _parameter(b, ntuple(l -> get(k, js[l]), Val(8)))); end
-            put(b, work, js, _eliminate8!(b, S, work, par))
+            bad = _eliminate8!(b, S, work, par); put(b, _values(work), js, bad)
         end
     end
-    nt = min(_nthreads(), length(chunks))
-    nt <= 1 ? run_() : @sync(for _ in 1:nt; @_spawn run_(); end)
+    teams <= 1 ? run_(1) : @sync(for t in 1:teams; @_spawn run_(t); end)
     nothing
 end
 @inline _parameter(b::_LazyArith, x::NTuple{8}) = _from_lanes(b, x)

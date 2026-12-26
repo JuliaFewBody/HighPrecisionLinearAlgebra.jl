@@ -117,7 +117,8 @@ x = sparse_solve(A, b)                            # one matrix: Float64 factoriz
 The number types are `Float64x2` … `Float64x4`, all `WideFloat` types and complex numbers of these. `SparseElimination` can also be made without
 SparseArrays, from entries that are integer multiples of parameters, and from the recorded steps of another program (see its documentation).
 Entries that cancel for all parameters are found and left out. An elimination with 1.2 × 10⁸ multiply-adds takes 0.1 s (`Float64x2`), 0.4 s (`Float64x4`) or
-0.7 s (`Wide256`) for each matrix on one core with AVX-512.
+0.7 s (`Wide256`) for each matrix on one core with AVX-512. When the working data is larger than the caches, or there are fewer matrices than threads,
+several threads share the elimination of the same eight matrices.
 
 Dense blocks are not used: this suits matrices that stay very sparse. Pivots are fixed, so they must be suitable for all matrices.
 

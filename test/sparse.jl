@@ -56,6 +56,26 @@ end
         @test !isfinite(eliminate(z, Wide256[0, 1, 1, 1])[1]) && !isfinite(eliminate(z, Float64x2[0, 1, 1, 1])[1])
     end
 
+    @testset "threads that share one elimination" begin
+        n, m, k = 90, 12, 9; M = example(n, m, k); S = SparseElimination(M, [1:n; zeros(Int, k)]); old = HP._SPARSE_TEAM[]
+        q = elimination_primes(20); N = repeat(nonzeros(M), 1, 20); small = [Int(q[1]) 5 1; 1 1 1; 1 1 1; 1 1 1]; z = SparseElimination(2, [1, 3, 5], [1, 2, 1, 2], [1, 0])
+        L = SparseSolver(M[1:n, 1:n]); B = Wide256.(rand(-9:9, n, 20))
+        try
+            for T in types
+                V = T.(nonzeros(M)) .* transpose(T.(1:20)); HP._SPARSE_TEAM[] = 1; R = eliminate(S, V)
+                for team in (2, 3, 8, 0), np in (1, 8, 20); HP._SPARSE_TEAM[] = team; @test eliminate(S, V[:, 1:np]) == R[:, 1:np]; end
+            end
+            HP._SPARSE_TEAM[] = 1; R = eliminate_mod(S, N, q); X = sparse_solve(L, Wide256.(repeat(nonzeros(M[1:n, 1:n]), 1, 20)), B)
+            for team in (2, 4)
+                HP._SPARSE_TEAM[] = team; @test eliminate_mod(S, N, q) == R && eliminate_mod(z, small, q[1:3])[2] == [false, true, true]
+                @test sparse_solve(L, Wide256.(repeat(nonzeros(M[1:n, 1:n]), 1, 20)), B) == X
+            end
+        finally
+            HP._SPARSE_TEAM[] = old
+        end
+        b = HP._LazyWide{5,false}(); @test HP._team_size(b, S, 10^6) == 1                      # small matrices: one thread each
+    end
+
     @testset "long rows and very different sizes" begin
         # result row over n independent pivot rows: sum of n products in one accumulator
         n = 5000; ptr = [collect(1:2:2n+1); 3n + 1]; cols = [c for i in 1:n for c in (i, n + 1)]; append!(cols, 1:n); piv = [1:n; 0]

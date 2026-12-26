@@ -4,6 +4,7 @@
 # independent rows (their pivots are inverted together), places for the columns and for the finished rows that are used again as soon
 # as they are free, and the lists of columns to clear. The arithmetic is in kernels.jl and eliminate.jl.
 const _PIVOT_GROUP = 16
+const _VALUE_LAG = 8                       # groups: a finished row keeps its places this much longer than needed, for threads that are ahead
 
 """
     SparseElimination(ncols, rowptr, cols, pivots; par, coef, sample)
@@ -197,12 +198,12 @@ function _assign_columns!(ncols, ecol, piv, pcol, dcol, eptr, uptr, use, pptr, d
     n
 end
 
-"Place of the first entry of each row, and the number of places. A row's places are free again after the last group that uses it."
-function _assign_values(n, m, group, uptr, use, pptr)
+"Place of the first entry of each row, and the number of places. A row's places are free again `lag` groups after the last one that uses it."
+function _assign_values(n, m, group, uptr, use, pptr; lag=_VALUE_LAG)
     ng = length(group) - 1; groupof = zeros(Int, n); for g in 1:ng, i in group[g]:group[g+1]-1; groupof[i] = g; end
     last_ = copy(groupof)
     for i in 1:m, k in uptr[i]:uptr[i+1]-1; last_[use[k]] = max(last_[use[k]], i <= n ? groupof[i] : ng + 1); end
-    ends = [Int[] for _ in 1:ng+1]; for i in 1:n; push!(ends[last_[i]], i); end
+    ends = [Int[] for _ in 1:ng+1]; for i in 1:n; last_[i] + lag <= ng && push!(ends[last_[i]+lag], i); end
     val = zeros(Int, m); lo = Int[]; len = Int[]; top = 0       # free pieces in ascending order
     for g in 1:ng
         for i in group[g]:group[g+1]-1
