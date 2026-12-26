@@ -318,3 +318,36 @@ function _timed(f, times, key::Symbol)
     times[key] = get(times, key, 0.0) + (time_ns() - t0) / 1e9
     v
 end
+
+const _BATCH_ALONE = Ref(512.0^3)
+
+"run_(i) for all i, the largest cost first."
+function _batch_run(run_::F, cost::Vector{Float64}) where {F}
+    order = sortperm(cost; rev=true); nt = _nthreads(); left = sum(cost; init=0.0); k = 1
+    while k <= length(order) && (nt == 1 || (cost[order[k]] >= _BATCH_ALONE[] && cost[order[k]] * nt > left))
+        run_(order[k]); left -= cost[order[k]]; k += 1
+    end
+    k > length(order) && return nothing
+    next = Threads.Atomic{Int}(k); failed = Threads.Atomic{Int}(0); err = Ref{Any}(nothing)
+    nt = min(nt, length(order) - k + 1); old = @lock _WORK_LOCK (x = _BATCH_WORKS[].value; _BATCH_WORKS[] = WeakRef(nothing); x)
+    works = old isa Vector{_TaskWork} ? old : _TaskWork[]
+    while length(works) < nt; push!(works, _TaskWork()); end
+    _with_blas_threads(1) do
+        @sync for t in 1:nt
+            Threads.@spawn _serial(works[t]) do
+                while failed[] == 0 && (j = Threads.atomic_add!(next, 1)) <= length(order)
+                    works[t].used = 0
+                    try
+                        run_(order[j])
+                    catch e
+                        Threads.atomic_cas!(failed, 0, 1) == 0 && (err[] = e)
+                    end
+                end
+            end
+        end
+    end
+    @lock _WORK_LOCK (_BATCH_WORKS[] = WeakRef(works))
+    failed[] == 0 || throw(err[])
+    nothing
+end
+const _BATCH_WORKS = Ref(WeakRef(nothing))      # the working memory of the last batch, used again by the next one unless it was collected

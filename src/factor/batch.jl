@@ -18,39 +18,6 @@ function batch_map(f::F, As, Bs...; cost::G=_batch_cost) where {F,G}
 end
 _batch_cost(A::AbstractMatrix) = Float64(length(A)) * minimum(size(A))
 _batch_cost(A) = Float64(length(A))
-const _BATCH_ALONE = Ref(512.0^3)
-
-"run_(i) for all i, the largest cost first."
-function _batch_run(run_::F, cost::Vector{Float64}) where {F}
-    order = sortperm(cost; rev=true); nt = _nthreads(); left = sum(cost; init=0.0); k = 1
-    while k <= length(order) && (nt == 1 || (cost[order[k]] >= _BATCH_ALONE[] && cost[order[k]] * nt > left))
-        run_(order[k]); left -= cost[order[k]]; k += 1
-    end
-    k > length(order) && return nothing
-    next = Threads.Atomic{Int}(k); failed = Threads.Atomic{Int}(0); err = Ref{Any}(nothing)
-    nt = min(nt, length(order) - k + 1); old = @lock _WORK_LOCK (x = _BATCH_WORKS[].value; _BATCH_WORKS[] = WeakRef(nothing); x)
-    works = old isa Vector{_TaskWork} ? old : _TaskWork[]
-    while length(works) < nt; push!(works, _TaskWork()); end
-    _with_blas_threads(1) do
-        @sync for t in 1:nt
-            Threads.@spawn _serial(works[t]) do
-                while failed[] == 0 && (j = Threads.atomic_add!(next, 1)) <= length(order)
-                    works[t].used = 0
-                    try
-                        run_(order[j])
-                    catch e
-                        Threads.atomic_cas!(failed, 0, 1) == 0 && (err[] = e)
-                    end
-                end
-            end
-        end
-    end
-    @lock _WORK_LOCK (_BATCH_WORKS[] = WeakRef(works))
-    failed[] == 0 || throw(err[])
-    nothing
-end
-const _BATCH_WORKS = Ref(WeakRef(nothing))      # the working memory of the last batch, used again by the next one unless it was collected
-
 """
     lu_batch!(As) -> [(ipiv, info), ...]
 
@@ -58,3 +25,9 @@ const _BATCH_WORKS = Ref(WeakRef(nothing))      # the working memory of the last
 `lu_solve!(B, As[i], ipiv)`. For `LU` objects: `batch_map(lu, As)`.
 """
 lu_batch!(As) = batch_map(lu_ozaki!, As)
+
+"Other number types, real or complex: C_i ← C_i ± A_i B_i with `gemm_ozaki!`, the products at the same time."
+gemm_ozaki_batch!(Cs::AbstractVector{<:AbstractMatrix}, As::AbstractVector{<:AbstractMatrix}, Bs::AbstractVector{<:AbstractMatrix}; kw...) =
+    (_check_batch(Cs, As, Bs); _gemm_each!(Cs, As, Bs; kw...))
+gemm_ozaki_batch!(Cs::AbstractVector{<:AbstractMatrix}, As::AbstractVector{<:AbstractMatrix}, B::AbstractMatrix{<:Number}; kw...) =
+    gemm_ozaki_batch!(Cs, As, fill(B, length(As)); kw...)

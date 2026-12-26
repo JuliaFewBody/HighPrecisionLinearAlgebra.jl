@@ -31,6 +31,20 @@ using WideFloats: WideFloat
         @test_throws ErrorException batch_map(A -> size(A, 1) == 50 ? error("stop") : 0, As)
         @test batch_map(A -> sum(batch_map(sum, [A, A])), [ones(3, 3), ones(2, 2)]) == [18, 8]          # a batch within a batch
     end
+    @testset "products of pairs ($T)" for T in (Float64x2, Float64x4, BigFloat, WideFloat{6}, Complex{Float64x4}, Complex{WideFloat{6}}, Complex{BigFloat})
+        dims = ((30, 40, 20), (90, 70, 80), (5, 5, 5), (64, 100, 33)); As = [rnd(T, m, k) for (m, k, _) in dims]; Bs = [rnd(T, k, n) for (_, k, n) in dims]
+        C0 = [rnd(T, m, n) for (m, _, n) in dims]; e = 1e4 * Float64(eps(real(T)))
+        for sub in (false, true)
+            Cs = deepcopy(C0); @test gemm_ozaki_batch!(Cs, As, Bs; sub) === Cs
+            for i in eachindex(Cs); @test Float64(maximum(abs, Cs[i] - (sub ? C0[i] - As[i] * Bs[i] : C0[i] + As[i] * Bs[i]))) < e; end
+        end
+        P = zeros(T, 20, 20, 3); X = [rnd(T, 20, 20) for _ in 1:3]; gemm_ozaki_batch!([view(P, :, :, i) for i in 1:3], X, reverse(X))            # slices of one array
+        @test all(i -> Float64(maximum(abs, P[:, :, i] - X[i] * X[4-i])) < e, 1:3)
+        C = zeros(T, 20, 20); gemm_ozaki_batch!([C, C], X[1:2], X[2:3]); @test Float64(maximum(abs, C - X[1] * X[2] - X[2] * X[3])) < e              # the same C twice
+        C = zeros(T, 20, 20); D = zeros(T, 20, 20); gemm_ozaki_batch!([C, D], [X[1], C], X[2:3]); @test Float64(maximum(abs, D - X[1] * X[2] * X[3])) < 100e
+        S = [zeros(T, 20, 20) for _ in 1:3]; gemm_ozaki_batch!(S, X, X[1]); @test all(i -> Float64(maximum(abs, S[i] - X[i] * X[1])) < e, 1:3)       # one B for all
+        @test_throws DimensionMismatch gemm_ozaki_batch!(S, X, X[1:2])
+    end
     @testset "one thread within a batch" begin
         @test H._nthreads() == Threads.nthreads() && H._serial(H._nthreads) == 1
         ids = H._serial() do

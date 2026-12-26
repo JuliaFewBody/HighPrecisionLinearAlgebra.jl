@@ -601,18 +601,15 @@ with the same result bits as calling `gemm_ozaki!` once per product.
   (1.8–3.7 times faster than one call per product for 32 products of M = 100–200).
 - With independent B_i on the SME path, products of equal sizes run as the steps of one pipeline: the residues of the next
   product and the reconstruction of the previous one overlap the SME products of the current one (one call of the
-  pipeline instead of three stages in a row per product). Other cases call `gemm_ozaki!` once per product.
+  pipeline instead of three stages in a row per product). Without SME many products run at the same time, one thread each.
+
+WideFloat and complex matrices are taken too.
 """
 function gemm_ozaki_batch!(Cs::AbstractVector{<:AbstractMatrix{T}}, As::AbstractVector{<:AbstractMatrix{T}},
                            Bs::AbstractVector{<:AbstractMatrix{T}}; sub::Bool=false, backend::Symbol=:auto,
                            times=nothing) where {T<:Union{BigFloat,MultiFloat}}
     _bf_outer(Cs) && return _bf_entry(() -> gemm_ozaki_batch!(Cs, As, Bs; sub, backend, times), Cs...)
-    n = length(As)
-    length(Bs) == n == length(Cs) || throw(DimensionMismatch("$(length(Cs)) C, $n A and $(length(Bs)) B"))
-    for i in 1:n
-        size(As[i], 2) == size(Bs[i], 1) && size(Cs[i]) == (size(As[i], 1), size(Bs[i], 2)) ||
-            throw(DimensionMismatch("product $i: C $(size(Cs[i])) ≠ A $(size(As[i])) × B $(size(Bs[i]))"))
-    end
+    _check_batch(Cs, As, Bs); n = length(As)
     n == 0 && return Cs
     be = backend === :auto ? _auto_backend() : backend
     M1, K = size(As[1]); N = size(Bs[1], 2)
@@ -625,10 +622,37 @@ function gemm_ozaki_batch!(Cs::AbstractVector{<:AbstractMatrix{T}}, As::Abstract
        all(_allfinite, As) && all(_allfinite, Bs)
         return _gemm_ozaki_sme_batch!(Cs, As, Bs, sub, times)
     end
+    be in (:sme, :int8) || times !== nothing || return _gemm_each!(Cs, As, Bs; sub, backend=be)
     for i in 1:n
         gemm_ozaki!(Cs[i], As[i], Bs[i]; sub, backend=be, times)
     end
     Cs
+end
+
+function _check_batch(Cs, As, Bs)
+    n = length(As)
+    length(Bs) == n == length(Cs) || throw(DimensionMismatch("$(length(Cs)) C, $n A and $(length(Bs)) B"))
+    for (i, (C, A, B)) in enumerate(zip(Cs, As, Bs))
+        size(A, 2) == size(B, 1) && size(C) == (size(A, 1), size(B, 2)) ||
+            throw(DimensionMismatch("product $i: C $(size(C)) ≠ A $(size(A)) × B $(size(B))"))
+    end
+end
+
+"One `gemm_ozaki!` per product, at the same time with one thread each unless a C may share memory with another matrix."
+function _gemm_each!(Cs, As, Bs; kw...)
+    cost = Float64[length(A) * size(B, 2) for (A, B) in zip(As, Bs)]; cs = collect(Cs); as = collect(As); bs = collect(Bs)
+    if _batch_apart(cs, as, bs)
+        _batch_run(i -> gemm_ozaki!(cs[i], as[i], bs[i]; kw...), cost)
+    else
+        foreach((C, A, B) -> gemm_ozaki!(C, A, B; kw...), cs, as, bs)
+    end
+    Cs
+end
+function _batch_apart(Cs, As, Bs)
+    seen = Set{UInt}(); known = true
+    for C in Cs, d in Base.dataids(C); known &= !(d in seen); push!(seen, d); end
+    known && !any(X -> any(in(seen), Base.dataids(X)), Iterators.flatten((As, Bs))) && return true
+    all(i -> !any(j -> i != j && Base.mightalias(Cs[i], Cs[j]), eachindex(Cs)) && !any(X -> Base.mightalias(Cs[i], X), Iterators.flatten((As, Bs))), eachindex(Cs))
 end
 
 function gemm_ozaki_batch!(Cs::AbstractVector{<:AbstractMatrix{T}}, As::AbstractVector{<:AbstractMatrix{T}},

@@ -78,7 +78,10 @@ HighPrecisionLinearAlgebra.@number_type T
 or a `WideFloat` type; `gemm_ozaki!`, `lu_ozaki!` and `lu_solve!` take them too. Small MultiFloat blocks are computed eight rows at a time,
 larger ones as one real Ozaki product. A complex product costs two residue products per prime instead of four. The LU of a 160 × 160 matrix
 takes about 30 ms on one core (AVX-512) for `Complex{Float64x4}` and `Complex{Wide256}`.
-QR, eigenvalues and singular values of complex matrices still use the generic methods.
+
+`qr(A)` (also with `ColumnNorm()`), least squares `A \ b`, `cholesky(Hermitian(A))`, `eigen(Hermitian(A))`, `eigen(Hermitian(A), Hermitian(B))`,
+`eigen(A)`, `svd(A)` and solves with triangular matrices take the same complex matrices. BigFloat elements of up to 1041 bits are computed as WideFloat
+numbers; with more bits the generic methods are used, where there are any.
 
 ### Many small matrices
 
@@ -88,6 +91,7 @@ keeps the working memory for the next one and starts with the largest; the sizes
 ```julia
 x = batch_map(\, As, bs)                          # [A \ b for (A, b) in zip(As, bs)]
 F = batch_map(lu, As)                             # also qr, cholesky, A -> eigen(Symmetric(A)), …, real or complex
+gemm_ozaki_batch!(Cs, As, Bs)                     # C += A * B for each three matrices
 r = lu_batch!(As)                                 # in place: (ipiv, info) for each matrix, then lu_solve!(b, As[i], r[i][1])
 ```
 

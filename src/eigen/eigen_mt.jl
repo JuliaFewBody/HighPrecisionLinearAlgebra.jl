@@ -10,7 +10,7 @@
 # bit-identical. Q is formed column-parallel, and the tridiagonalization parallelizes its symv over rows and its
 # rank-2 update over columns.
 
-using GenericLinearAlgebra: EigenQ, SymmetricTridiagonalFactorization, symtri!
+using GenericLinearAlgebra: GenericLinearAlgebra, EigenQ, SymmetricTridiagonalFactorization, symtri!
 
 using LinearAlgebra: SymTridiagonal, diag, givensAlgorithm
 

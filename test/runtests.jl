@@ -1116,6 +1116,7 @@ include("wide_products.jl")
 include("wide_packed.jl")
 include("parallel_wide.jl")
 include("complex.jl")
+include("complex_factor.jl")
 include("sparse.jl")
 include("batch.jl")
 

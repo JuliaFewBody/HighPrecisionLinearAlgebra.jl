@@ -26,7 +26,7 @@ function _colreduce(f, op, A::AbstractMatrix, init::Float64)
 end
 _frob(A) = _nearest(A) ? _frob(_f64, A) : _frob(Float64, A)
 _frob(f::F, A) where {F} = sqrt(_colreduce(j -> _colsq(f, view(A, :, j)), +, A, 0.0))
-_colsq(f::F, v) where {F} = sum(x -> f(x)^2, v; init=0.0)
+_colsq(f::F, v) where {F} = sum(x -> abs2(f(x)), v; init=0.0)
 _maxabs(A) = _nearest(A) ? _maxabs(_f64, A) : _maxabs(Float64, A)
 _maxabs(f::F, A) where {F} = _colreduce(j -> maximum(x -> abs(f(x)), view(A, :, j); init=0.0), max, A, 0.0)
 
@@ -52,12 +52,19 @@ const _EIG_FAST = Ref(true)
 "`_f64` gives `Float64`'s bits: BigFloat under round to nearest (the norms of the refinements)."
 _nearest(A::AbstractArray{BigFloat}) = _EIG_FAST[] && Base.MPFR.rounding_raw(BigFloat) == Base.MPFR.MPFRRoundNearest
 _nearest(A) = false
+_nearest(A::AbstractArray{<:Complex}) = true                    # `_f64` for the norms: `ComplexF64`
+_f64(z::Complex) = ComplexF64(z)
+_ct(A) = permutedims(A)
+_ct(A::AbstractMatrix{<:Complex}) = _cx_setall!((i, j) -> conj(A[j, i]), similar(A, size(A, 2), size(A, 1)))
 
-_mT(A, B) = mul_ozaki(permutedims(A), B)                        # AᵀB (the transpose only shares elements)
+_mT(A, B) = mul_ozaki(_ct(A), B)                        # AᵀB (the transpose only shares elements), AᴴB for complex elements
 
 _tofloat64(A) = Float64.(A)
+_tofloat64(A::AbstractMatrix{<:Complex}) = ComplexF64.(A)
+_selfadjoint(A) = Symmetric(A)
+_selfadjoint(A::AbstractMatrix{<:Complex}) = Hermitian(A)
 
-_convert_like(::Type{T}, X::AbstractMatrix{Float64}, prec) where {T} =
+_convert_like(::Type{T}, X::AbstractMatrix{<:Union{Float64,ComplexF64}}, prec) where {T} =
     T === BigFloat ? BigFloat[BigFloat(x; precision=prec) for x in X] : T.(X)
 
 _prec_of(A::AbstractMatrix{BigFloat}) = _prec(A)
@@ -66,7 +73,7 @@ _prec_of(A) = 0
 
 _eps_of(A::AbstractMatrix{BigFloat}) = 2.0^(-_prec(A))
 
-_eps_of(A::AbstractMatrix{T}) where {T} = Float64(eps(T))
+_eps_of(A::AbstractMatrix{T}) where {T} = Float64(eps(real(T)))
 
 "I − G as a new matrix."
 function _I_minus(G::AbstractMatrix)                    # I − G, threaded over columns
@@ -80,7 +87,7 @@ end
 # The off-diagonal sum directly: ‖S‖² − Σ Sᵢᵢ² cancels in Float64 once the off-diagonal part is below 1e−8‖S‖, which
 # made δ about 1e−6 instead of 1e−24 in the second iteration (more clusters and fewer corrections than needed, 2026-12-12).
 _offdiag_frob(S) = _nearest(S) ? _offdiag_frob(_f64, S) : _offdiag_frob(Float64, S)
-_offdiag_frob(f::F, S) where {F} = sqrt(_colreduce(j -> sum(i -> i == j ? 0.0 : f(S[i, j])^2, axes(S, 1); init=0.0), +, S, 0.0))
+_offdiag_frob(f::F, S) where {F} = sqrt(_colreduce(j -> sum(i -> i == j ? 0.0 : abs2(f(S[i, j])), axes(S, 1); init=0.0), +, S, 0.0))
 
 # (C + Cᵀ)/2, threaded over columns and computed once per pair (the generic broadcast took as long as a product for
 # Float64x4 at n = 300, 2026-12-12). `half` halves a value; svd_refine uses the default `/ 2`.
@@ -93,9 +100,9 @@ function _sym(C::AbstractMatrix{T}, half::F=_div2) where {T,F}
     n = LinearAlgebra.checksquare(C); S = similar(C)
     @_threads for j in 1:n
         @inbounds for i in 1:j
-            x = i == j ? C[i, i] : half(C[i, j] + C[j, i])
+            x = i == j ? T(_re(C[i, i])) : half(C[i, j] + conj(C[j, i]))
             S[i, j] = x
-            i == j || (S[j, i] = T === BigFloat ? copy(x) : x)
+            i == j || (S[j, i] = T === BigFloat ? copy(x) : conj(x))
         end
     end
     S
@@ -140,7 +147,7 @@ function _rayleigh!(λ, A, B, X)
     AX = mul_ozaki(A, X); BX = B === nothing ? X : mul_ozaki(B, X)
     @_threads for i in axes(X, 2)
         s = zero(λ[1]); r = zero(s)
-        for k in axes(X, 1); s += X[k, i] * AX[k, i]; r += X[k, i] * BX[k, i]; end
+        for k in axes(X, 1); s += _re(conj(X[k, i]) * AX[k, i]); r += _re(conj(X[k, i]) * BX[k, i]); end
         λ[i] = s / r
     end
     λ
@@ -205,11 +212,13 @@ const _EIG_MAX_NESTED = 48
 
 "Eigenvectors of A x = λ B x in full precision by the direct method: a start for `eigen_refine` that has no clusters left."
 function _eigen_start(A, B)
-    B === nothing && return eigen_mt(Symmetric(copy(A))).vectors
-    L = cholesky(Symmetric(copy(B))).L
+    B === nothing && return _eigen_direct(copy(A)).vectors
+    L = cholesky(_selfadjoint(copy(B))).L
     C = L \ Matrix((L \ A)')                             # L⁻¹ A L⁻ᵀ
-    L' \ eigen_mt(Symmetric(_sym(C, _half))).vectors
+    L' \ _eigen_direct(_sym(C, _half)).vectors
 end
+_eigen_direct(A) = eigen_mt(Symmetric(A))
+_eigen_direct(A::AbstractMatrix{<:Complex}; kw...) = GenericLinearAlgebra._eigen!(Hermitian(A); kw...)
 
 """
     eigen_refine(A[, B]; X0=nothing, maxit=30, verbose=false) -> (λ, X, info)
@@ -229,16 +238,16 @@ function eigen_refine(A::AbstractMatrix{T}, B::Union{Nothing,AbstractMatrix{T}}=
     n = LinearAlgebra.checksquare(A); prec = _prec_of(A); u = _eps_of(A)
     B === nothing || size(B) == (n, n) || throw(DimensionMismatch("B is $(size(B)), A is $n × $n"))
     X0 === nothing || size(X0) == (n, n) || throw(DimensionMismatch("X0 is $(size(X0)), A is $n × $n"))
-    n == 0 && return (T[], _zeros_like(A, 0, 0), (iters=0, clusters=0, corr=0.0))
+    n == 0 && return (real(T)[], _zeros_like(A, 0, 0), (iters=0, clusters=0, corr=0.0))
     nA = _frob(A)
     if X0 === nothing
-        A64 = Symmetric(_tofloat64(A))
-        F = B === nothing ? eigen(A64) : eigen(A64, Symmetric(_tofloat64(B)))
+        A64 = _selfadjoint(_tofloat64(A))
+        F = B === nothing ? eigen(A64) : eigen(A64, _selfadjoint(_tofloat64(B)))
         X = _convert_like(T, F.vectors, prec)
     else          # BigFloat: X0's elements at A's precision (`fresh` keeps theirs since 12-12 15:28; review 12-12 afternoon B1)
         X = T === BigFloat ? BigFloat[_bf_copy(x, prec) for x in X0] : fresh(X0)
     end
-    λ = [zero(A[1, 1]) for _ in 1:n]; iters = 0; ncl = 0; corr = Inf; prev = Inf
+    λ = [zero(_re(A[1, 1])) for _ in 1:n]; iters = 0; ncl = 0; corr = Inf; prev = Inf
     nA == 0 && return (λ, X, (iters=0, clusters=0, corr=0.0))
     top = nested === nothing; count = top ? Ref(0) : nested      # the nested problems of the outermost call
     # BigFloat: R, S, E, the next X and the product outputs are work arrays made once and overwritten in place
@@ -253,7 +262,7 @@ function eigen_refine(A::AbstractMatrix{T}, B::Union{Nothing,AbstractMatrix{T}}=
         else
             R, S, nR = _eig_RS!(w, A, B, X)
         end
-        for i in 1:n; λ[i] = S[i, i] / (1 - R[i, i]); end
+        for i in 1:n; λ[i] = _re(S[i, i]) / (1 - _re(R[i, i])); end
         (w === nothing || nR === nothing) && (nR = _frob(R))
         δ = 2 * (_offdiag_frob(S) + nA * nR)
         fast = _EIG_FAST[]                              # max|E| from the E tiles (the same maximum)
@@ -273,7 +282,7 @@ function eigen_refine(A::AbstractMatrix{T}, B::Union{Nothing,AbstractMatrix{T}}=
             sc = _frob(C)
             sc <= 16 * u * nA && continue               # degenerate: any basis will do
             count[] += 1
-            μ, W, _ = eigen_refine(_sym(C * T(1 / sc), _half), _sym(BJ, _half); maxit, depth=depth + 1, nested=count)
+            μ, W, _ = eigen_refine(_sym(C * real(T)(1 / sc), _half), _sym(BJ, _half); maxit, depth=depth + 1, nested=count)
             count[] > _EIG_MAX_NESTED && break
             _rotate_cols!(X, J, W)
             for (c, j) in enumerate(J); λ[j] = μ0 + sc * μ[c]; end    # the columns of J are reordered with the sub-solution
@@ -359,7 +368,7 @@ function _eig_E_col!(E, S, R, λ, λf, δ, j, is, ::Nothing)
     @inbounds for i in is
         if i != j && abs(λf[j] - λf[i]) > δ
             e = (S[i, j] + λ[j] * R[i, j]) / (λ[j] - λ[i])
-            E[i, j] = e; E[j, i] = R[i, j] - e
+            E[i, j] = e; E[j, i] = conj(R[i, j] - e)
         else
             E[i, j] = _half(R[i, j]); i == j || (E[j, i] = _half(R[j, i]))
         end
@@ -435,7 +444,7 @@ function _I_minus_frob!(G::AbstractMatrix, s::Vector{Float64}=zeros(size(G, 2)))
     @_threads for j in axes(G, 2)
         a = 0.0
         @inbounds for i in axes(G, 1)
-            x = i == j ? 1 - G[i, j] : -G[i, j]; G[i, j] = x; a += Float64(x)^2
+            x = i == j ? 1 - G[i, j] : -G[i, j]; G[i, j] = x; a += abs2(_f64(x))
         end
         s[j] = a
     end
@@ -558,7 +567,7 @@ const _SVD_UNSCALE_ALL = Ref(true)
 const _SVD_SORTFULL = Ref(true)
 # With mx, also max(max|f(Fᵢⱼ)|, max|f(Gᵢⱼ)|) over all entries, f as in `_maxabs` (the maximum does not depend on the
 # order), else 0.
-function _svd_fg!(Fm::AbstractMatrix{T}, Gm::AbstractMatrix{T}, Tt, R, S, σ::AbstractVector{T}, δ, τ=Inf,
+function _svd_fg!(Fm::AbstractMatrix{T}, Gm::AbstractMatrix{T}, Tt, R, S, σ::AbstractVector, δ, τ=Inf,
                   mx::Bool=false) where {T}
     n = length(σ); b = _FG_TILE; nb = cld(n, b); τ = max(δ, τ)
     σf = Float64.(σ); q = [x * x for x in σ]; m = zeros(cld(nb, 2))
@@ -600,19 +609,42 @@ function _svd_fg_col!(Fm, Gm, Tt, R, S, σ, q, σf, δ, τ, j, is, diag::Bool, :
     diag && (Fm[j, j] = R[j, j] / 2; Gm[j, j] = S[j, j] / 2)
     @inbounds for i in is
         if (abs(σf[j] - σf[i]) > δ || τ < Inf && abs(Float64(σ[j] - σ[i])) > τ) && abs(σf[j] + σf[i]) > δ   # τ: 22:05
-            σi = σ[i]; qi = q[i]; Tij = Tt[i, j]; Tji = Tt[j, i]
+            σi = σ[i]; qi = q[i]; Tij = Tt[i, j]; Tji = conj(Tt[j, i])
             r = inv(qj - qi); p = σi * σj
             a = σj * Tij + σi * Tji
             c = σj * Tji + σi * Tij
             Fm[i, j] = (a + qj * R[i, j] + p * S[i, j]) * r
             Gm[i, j] = (c + qj * S[i, j] + p * R[i, j]) * r
-            Fm[j, i] = -((a + qi * R[j, i] + p * S[j, i]) * r)
-            Gm[j, i] = -((c + qi * S[j, i] + p * R[j, i]) * r)
+            Fm[j, i] = -((conj(a) + qi * R[j, i] + p * S[j, i]) * r)
+            Gm[j, i] = -((conj(c) + qi * S[j, i] + p * R[j, i]) * r)
         else
             Fm[i, j] = R[i, j] / 2; Gm[i, j] = S[i, j] / 2
             Fm[j, i] = R[j, i] / 2; Gm[j, i] = S[j, i] / 2
         end
     end
+end
+
+"""
+Complex elements: the columns of V turned by phases that make the diagonal of T = UᴴAV real and positive, in T, S = I − VᴴV and AV too. (As a small
+correction in F and G this failed for values near zero, whose phase is noise: a large step is no rotation.)
+"""
+_svd_phases!(Tt, S, AV, V) = nothing
+function _svd_phases!(Tt::AbstractMatrix{C}, S, AV, V) where {C<:Complex}
+    u = _eps_of(Tt); turn = falses(size(V, 2)); ps = fill(one(C), size(V, 2))
+    for j in axes(V, 2)
+        z = Tt[j, j]; w = _f64(z); m = max(abs(real(w)), abs(imag(w)))
+        (abs(imag(w)) <= u * real(w) || m == 0 || !isfinite(m)) && continue
+        z *= ldexp(1.0, -clamp(exponent(m), -1000, 1000)); ps[j] = conj(z) / sqrt(abs2(z)); turn[j] = true
+    end
+    any(turn) || return nothing
+    @_threads for j in axes(V, 2)
+        p = ps[j]
+        if turn[j]
+            for X in (Tt, AV, V), i in axes(X, 1); X[i, j] *= p; end
+        end
+        for i in axes(S, 1); (turn[i] || turn[j]) && i != j && (S[i, j] *= conj(ps[i]) * p); end
+    end
+    nothing
 end
 
 const _RM = Base.MPFR.MPFRRoundingMode
@@ -688,8 +720,8 @@ end
 function _svd_final!(σ, U, V, AV, m, n)
     @_threads for i in 1:n
         t = zero(σ[1]); uu = zero(t); vv = zero(t)
-        for k in 1:m; t += U[k, i] * AV[k, i]; uu += U[k, i] * U[k, i]; end
-        for k in 1:n; vv += V[k, i] * V[k, i]; end
+        for k in 1:m; t += _re(conj(U[k, i]) * AV[k, i]); uu += _re(conj(U[k, i]) * U[k, i]); end
+        for k in 1:n; vv += _re(conj(V[k, i]) * V[k, i]); end
         σ[i] = t / ((uu + vv) / 2)
     end
     σ
@@ -722,7 +754,7 @@ function svd_refine(A::AbstractMatrix{T}; maxit::Int=30, verbose::Bool=false, de
     T === BigFloat && _prec(A) != precision(BigFloat) && return _at_prec(() -> svd_refine(A; maxit, verbose, depth), A)
     m, n = size(A)
     if m < n
-        V2, σ2, U2, info2 = svd_refine(permutedims(A); maxit, verbose, depth)
+        V2, σ2, U2, info2 = svd_refine(_ct(A); maxit, verbose, depth)
         return U2, σ2, V2, info2
     end
     if m > n
@@ -741,14 +773,14 @@ function svd_refine(A::AbstractMatrix{T}; maxit::Int=30, verbose::Bool=false, de
     nA = _frob(A); τ = _SVD_FULLGAP[] ? sqrt(n * u) * nA : Inf     # full-precision gaps above τ (`_svd_fg!`)
     F = svd(_tofloat64(A))
     U = _convert_like(T, F.U, prec); V = _convert_like(T, F.V, prec)
-    σ = [zero(A[1, 1]) for _ in 1:n]; iters = 0; ncl = 0; corr = Inf; prev = Inf
+    σ = [zero(_re(A[1, 1])) for _ in 1:n]; iters = 0; ncl = 0; corr = Inf; prev = Inf
     w = T === BigFloat ? _svd_work(prec, n) : nothing      # BigFloat work arrays (as in eigen_refine, 20:28)
     fold = _SVD_FOLD[]; small = _SVD_SMALL[]; unscale = _SVD_UNSCALE[]; unscale_all = _SVD_UNSCALE_ALL[]
     for it in 1:maxit
         iters = it
         if w === nothing && fold
-            Ut = permutedims(U)
-            R = mul_ozaki(Ut, U); S = mul_ozaki(permutedims(V), V); nR = _I_minus_frob!(R) + _I_minus_frob!(S)
+            Ut = _ct(U)
+            R = mul_ozaki(Ut, U); S = mul_ozaki(_ct(V), V); nR = _I_minus_frob!(R) + _I_minus_frob!(S)
             AV = mul_ozaki(A, V); Tt = mul_ozaki(Ut, AV)
         elseif w === nothing
             R = _I_minus(_mT(U, U)); S = _I_minus(_mT(V, V)); nR = nothing
@@ -756,7 +788,8 @@ function svd_refine(A::AbstractMatrix{T}; maxit::Int=30, verbose::Bool=false, de
         else
             R, S, Tt, nR = _svd_RST!(w, A, U, V); AV = w.AV
         end
-        for i in 1:n; σ[i] = Tt[i, i] / (1 - (R[i, i] + S[i, i]) / 2); end
+        _svd_phases!(Tt, S, AV, V)
+        for i in 1:n; σ[i] = _re(Tt[i, i]) / (1 - _re(R[i, i] + S[i, i]) / 2); end
         # Wider margin than for eigenvalues: small singular values have absolute errors ~ u‖A‖ in σ̃, and pairs with
         # gaps just above that would get O(1) corrections.
         nR === nothing && (nR = _frob(R) + _frob(S))
@@ -783,7 +816,7 @@ function svd_refine(A::AbstractMatrix{T}; maxit::Int=30, verbose::Bool=false, de
                 TJ = _mT(U[:, J], mul_ozaki(A, V[:, J]))
                 sc = _frob(TJ)
                 sc <= 16 * u * nA && continue
-                Us, σs, Vs, _ = svd_refine(TJ * T(1 / sc); maxit, depth=depth + 1)
+                Us, σs, Vs, _ = svd_refine(TJ * real(T)(1 / sc); maxit, depth=depth + 1)
                 _rotate_cols!(U, J, Us); _rotate_cols!(V, J, Vs)
                 for (c, j) in enumerate(J); σ[j] = sc * σs[c]; end
                 continue
@@ -803,7 +836,7 @@ function svd_refine(A::AbstractMatrix{T}; maxit::Int=30, verbose::Bool=false, de
                 end
                 continue
             end
-            isc = T(1 / sc)
+            isc = real(T)(1 / sc)
             μ, W, _ = eigen_refine(_sym(C * isc), _sym(BJ); maxit, depth=depth + 1)
             _rotate_cols!(V, J, W)
             UJ = mul_ozaki(AVJ, W)

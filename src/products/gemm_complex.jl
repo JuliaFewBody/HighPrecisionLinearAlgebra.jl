@@ -101,6 +101,8 @@ _prec(A::AbstractMatrix{Complex{BigFloat}}) = isempty(A) ? precision(BigFloat) :
 _zeros_like(A::AbstractMatrix{Complex{BigFloat}}, m, n) =
     (p = _prec(A); [Complex(BigFloat(0; precision=p), BigFloat(0; precision=p)) for _ in 1:m, _ in 1:n])
 
+mul_ozaki(A::AbstractMatrix{Complex{T}}, B::AbstractMatrix{Complex{T}}) where {T<:_HPAnyReal} = gemm_ozaki!(_zeros_like(A, size(A, 1), size(B, 2)), A, B)
+
 function LinearAlgebra.mul!(C::StridedMatrix{Complex{T}}, A::_HPMat{Complex{T}}, B::_HPMat{Complex{T}}, α::Number, β::Number) where {T<:_HPAnyReal}
     _MATMUL[] === :generic && return invoke(LinearAlgebra.mul!, Tuple{AbstractMatrix,AbstractVecOrMat,AbstractVecOrMat,Number,Number},
                                             C, A, B, α, β)
