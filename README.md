@@ -31,6 +31,7 @@ Parallel dense linear algebra in extended precision (`BigFloat`, `Float64x2`/`Fl
 | Triangular solves | `llt_solve!`, `lt_solve!`, `ltri_solve!`, `trsm_lower_ozaki!`, `trsm_lower_unit!`, `trsm_upper!` |
 | Eigenvalues | `eigen_refine` (A x = λ x and A x = λ B x), `lowest_eig_si` (lowest eigenpair of H x = E S x), `eigen_mt`, `eigen_proj` |
 | Singular values | `svd_refine` |
+| Sparse matrices | `SparseElimination`, `eliminate`, `eliminate_mod`, `SparseSolver`, `sparse_solve` |
 | Storage | `SymPacked`, `PackedMatrix`, `spill!`, `release_pages!`, `evict!`, `spilled` |
 | MPFR | `mpfr_add!`, `mpfr_sub!`, `mpfr_mul!`, `mpfr_div!`, `mpfr_fma!`, `mpfr_sqrt!`, … |
 
@@ -78,6 +79,32 @@ or a `WideFloat` type; `gemm_ozaki!`, `lu_ozaki!` and `lu_solve!` take them too.
 larger ones as one real Ozaki product. A complex product costs two residue products per prime instead of four. The LU of a 160 × 160 matrix
 takes about 30 ms on one core (AVX-512) for `Complex{Float64x4}` and `Complex{Wide256}`.
 QR, eigenvalues and singular values of complex matrices still use the generic methods.
+
+### Sparse matrices
+
+For many sparse matrices with nonzeros at the same places, the order of the elimination is found once and then repeated with other numbers,
+eight matrices at a time (SIMD) and on all threads:
+
+```julia
+using HighPrecisionLinearAlgebra, WideFloats, SparseArrays
+
+# D - C A⁻¹ B for the rows [A B; C D]: pivots[i] is the column that row i eliminates, 0 for the rows of the result
+S = SparseElimination(M, pivots)                  # M::SparseMatrixCSC
+R = eliminate(S, V)                               # V[:, j]: nonzeros of matrix j; R[:, j]: its results, at result_positions(S)
+R, ok = eliminate_mod(S, N, elimination_primes(size(N, 2)))      # integers, each column modulo its own prime below 2^50
+
+F = SparseSolver(A)                               # A x = b for many matrices like A
+X = sparse_solve(F, V, B)                         # V[:, j]: nonzeros, B[:, j]: right-hand side
+
+x = sparse_solve(A, b)                            # one matrix: Float64 factorization, corrected to full precision
+```
+
+The number types are `Float64x2` … `Float64x4`, all `WideFloat` types and complex numbers of these. `SparseElimination` can also be made without
+SparseArrays, from entries that are integer multiples of parameters, and from the recorded steps of another program (see its documentation).
+Entries that cancel for all parameters are found and left out. An elimination with 1.2 × 10⁸ multiply-adds takes 0.1 s (`Float64x2`), 0.4 s (`Float64x4`) or
+0.7 s (`Wide256`) for each matrix on one core with AVX-512.
+
+Dense blocks are not used: this suits matrices that stay very sparse. Pivots are fixed, so they must be suitable for all matrices.
 
 ## Performance status
 
@@ -139,6 +166,7 @@ the layers below it only.
 | ozaki | `residues.jl`, `residue_products.jl`, `reconstruct.jl`, `ifma.jl` | Ozaki scheme II as separate parts: residues modulo primes → products of residues → reconstruction; AVX-512 IFMA kernels |
 | products | `syrk.jl`, `gemm.jl`, `symmetric.jl` | symmetric trailing updates, `gemm_ozaki!`/`mul_ozaki`, `symv!` and other symmetric operations |
 | factor | `triangular.jl`, `cholesky.jl`, `cholesky_left.jl`, `cholesky_ooc.jl`, `lu.jl`, `qr.jl`, `inverse.jl` | triangular solves, Cholesky (right-looking, left-looking, out-of-core), LU, QR, inverse |
+| sparse | `plan.jl`, `kernels.jl`, `eliminate.jl`, `solve.jl` | order of a sparse elimination, sums rounded once for eight matrices at a time, sparse systems |
 | eigen | `eigen_mt.jl`, `lowest.jl`, `refine.jl` | threaded direct eigensolver, lowest eigenpair by inverse iteration, Ogita–Aishima refinement |
 
 For example, every residue product of the dgemm path is one call of `_residue_gemm!` (`ozaki/residue_products.jl`) on

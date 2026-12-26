@@ -1,7 +1,7 @@
 name = "HighPrecisionLinearAlgebra"
 uuid = "d87fc852-dd95-4f87-831c-e4755d032461"
 authors = ["Satoshi Mitsui", "Shuhei Ohno"]
-version = "0.1.23"
+version = "0.1.24"
 
 [deps]
 GenericLinearAlgebra = "14197337-ba66-59df-a3e3-ca00e7dcff7a"
@@ -15,12 +15,14 @@ WideFloats = "57884765-18b2-4897-8da1-427fc0f2d40b"
 
 [weakdeps]
 CUDA = "052768ef-5323-5732-b1bb-66c8b64840ba"
+SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 
 [sources]
 WideFloats = {url = "https://github.com/JuliaFewBody/WideFloats.jl"}
 
 [extensions]
 HighPrecisionLinearAlgebraCUDAExt = "CUDA"
+HighPrecisionLinearAlgebraSparseArraysExt = "SparseArrays"
 
 [compat]
 CUDA = "6"
@@ -31,6 +33,7 @@ MultiFloats = "3"
 Printf = "1"
 SIMD = "3"
 Serialization = "1"
+SparseArrays = "1"
 WideFloats = "0.1.5"
 julia = "1.12"
 

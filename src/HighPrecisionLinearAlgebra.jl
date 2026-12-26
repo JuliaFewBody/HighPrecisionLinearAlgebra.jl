@@ -14,6 +14,7 @@ Ogita–Aishima iterations. Extended-precision inner loops use in-place MPFR ope
 - Complex matrices (`Complex{Float64x4}`, `Complex{BigFloat}`, `Complex{Wide256}`, …): `A * B`, `mul!`, `gemm_ozaki!`, `lu`, `lu_ozaki!`, `lu_solve!`, `A \\ B`
 - Eigenvalues: `eigen_refine`, `lowest_eig_si` (lowest pair of H x = E S x by shifted inverse iteration), `eigen_mt`, `eigen_proj`
 - Singular values: `svd_refine`
+- Sparse matrices with fixed nonzero positions: `SparseElimination`, `eliminate`, `eliminate_mod`, `SparseSolver`, `sparse_solve`
 - Storage: `SymPacked` (packed symmetric BigFloat, about 1/3 of the memory, optionally on disk: `spill!`), `WidePacked` (the same for WideFloat), `PackedMatrix`
 - In-place MPFR operations: `mpfr_add!`, `mpfr_mul!`, `mpfr_fma!`, …
 """
@@ -83,6 +84,11 @@ include("factor/qr_wide.jl")
 include("factor/qr_left_sme.jl")
 include("factor/inverse.jl")
 include("factor/ldiv.jl")
+# sparse: elimination of many sparse matrices with nonzeros at the same places
+include("sparse/plan.jl")
+include("sparse/kernels.jl")
+include("sparse/eliminate.jl")
+include("sparse/solve.jl")
 # eigen: eigensolvers
 include("eigen/eigen_mt.jl")
 include("eigen/lowest.jl")
@@ -100,6 +106,7 @@ export gemm_ozaki!, gemm_ozaki_batch!, gemm_ozaki1!, gemm_mt!, mul_ozaki, set_ma
 export eigen_mt, eigen_proj, xtHx_mt
 export lowest_eig_si, shifted_lower, shifted_lower!, add_lowrank_lower!
 export SymPacked, WidePacked, PackedMatrix, sympacked_elbytes, symv!, diagonal_scale!, fresh, release_task_refs, set_bigfloat_entry!
+export SparseElimination, eliminate, eliminate!, eliminate_mod, elimination_primes, result_positions, SparseSolver, sparse_solve
 export mpfr_ptr, mpfr_add!, mpfr_sub!, mpfr_mul!, mpfr_mul_si!, mpfr_mul_2si!, mpfr_set!, mpfr_powi!, mpfr_exp!, mpfr_div!,
        mpfr_neg!, mpfr_fma!, mpfr_sqrt!
 
