@@ -82,6 +82,8 @@ end
         r = S.pptr[u]:S.pptr[u+1]-1; o = V + nv * (S.val[u] - S.pptr[u])
         if _is_unit(b, x)
             for q in r; p = W + na * S.pcol[q]; _store_vec(p, _acc_unit(b, _load_acc(b, p), x, _load_val(b, o + nv * q))); end
+        elseif _is_real(b, x)
+            for q in r; p = W + na * S.pcol[q]; _store_vec(p, _acc_real(b, _load_acc(b, p), x, _load_val(b, o + nv * q))); end
         else
             for q in r; p = W + na * S.pcol[q]; _store_vec(p, _acc_mul(b, _load_acc(b, p), x, _load_val(b, o + nv * q))); end
         end

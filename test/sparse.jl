@@ -28,6 +28,13 @@ end
             f = T.(1 .+ (0:np-1)); R = eliminate(S, T.(nonzeros(M)) .* transpose(f))      # a common factor of all entries stays a factor
             @test eltype(R) == T && all(j -> relerr(dense(S, R[:, j], n, k, m), ref .* j) < 2.0^(8 - bits(T)), 1:np)
         end
+        # a few complex entries: factors that are 1, real or complex, and points in which only some of the eight numbers are real
+        Z = Complex{Rational{BigInt}}.(M); c = rand(1:length(nonzeros(M)), 6); nonzeros(Z)[c] .+= im .* rand(1:99, 6); D = Z[1:n, 1:n]
+        nonzeros(Z) .//= [i <= n && isodd(i) ? -D[i, i] : 1 for i in rowvals(Z)]; exact(E) = E[n+1:end, n+1:end] - E[n+1:end, 1:n] * (Matrix(E[1:n, 1:n]) \ Matrix(E[1:n, n+1:end])); cref = exact(Z); rref = exact(real(Z))
+        for T in filter(T -> T <: Complex, types), t in (1:9, 1:3)
+            X = [T(big(j in t ? z : complex(real(z)))) for z in nonzeros(Z), j in 1:9]; R, loss = eliminate(S, X; loss=true)
+            @test eliminate(S, X) == R && all(j -> relerr(dense(S, R[:, j], n, k, m), j in t ? cref : rref) < 2.0^(9 - bits(T)), 1:9) && all(<(20), loss)
+        end
         x = eliminate(S, BigFloat.(nonzeros(M))); @test x isa Vector{BigFloat} && relerr(dense(S, x, n, k, m), ref) < 1e-70
         @test relerr(dense(S, eliminate(S, nonzeros(M)), n, k, m), ref) < 1e-12              # integers: Float64
         for p0 in (elimination_primes(9), fill(UInt64(1000003), 9), UInt64[1009, 10007, 100003, 65537, 7919, 1299709, 15485863, 104729, 611953])

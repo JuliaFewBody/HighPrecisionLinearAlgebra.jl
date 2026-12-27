@@ -6,6 +6,7 @@
 # An arithmetic `b` has these operations; values and accumulators are tuples of vectors that take `_nval(b)` and `_nacc(b)` of them in memory:
 #   _acc_zero(b), _acc_mul(b, a, x, y) = a + x y, _acc_round(b, a) -> value, _neg_inv(b, x) = -1/x, _value(b, c) of an integer c,
 #   _is_unit(b, x): all eight numbers are 1 or -1; then _acc_unit(b, a, x, y) is a cheaper a + x y,
+#   _is_real(b, x): x are complex numbers and all eight imaginary parts are 0; then _acc_real(b, a, x, y) is a cheaper a + x y,
 #   _acc_carry(b, a): the same number, ready for `_max_terms(b)` more products.
 abstract type _LazyArith end
 
@@ -15,6 +16,7 @@ abstract type _LazyArith end
 @inline _load_val(b, p) = _load_vec(_val_type(b), p, Val(_nval(b)))
 @inline _is_unit(b, x) = false
 @inline _acc_unit(b, a, x, y) = _acc_mul(b, a, x, y)
+@inline _is_real(b, x) = false
 @inline _acc_carry(b, a) = a
 _max_terms(b) = typemax(Int)
 @inline _value_mul(b, x, y) = _acc_round(b, _acc_mul(b, _acc_zero(b), x, y))
@@ -50,6 +52,7 @@ end
     _mf_sums!(q, terms, N)
 end
 @inline _is_unit(::_LazyMF{N}, x) where {N} = N > 2 && all(abs(x[1]) == _WF(1.0)) && all(ntuple(k -> (@inline; all(x[k+1] == _WF(0.0))), Val(N - 1)))
+@inline _is_zero(::_LazyMF, x) = all(x[1] == _WF(0.0))
 @generated function _acc_unit(::_LazyMF{N}, w::NTuple{N,_WF}, x::NTuple{N,_WF}, y::NTuple{N,_WF}) where {N}
     q = quote; Base.@_inline_meta; $([:($(Symbol(:w, k)) = w[$k]) for k in 1:N]...); end
     _mf_sums!(q, [Any[:(x[1] * y[$k])] for k in 1:N], N)
@@ -132,6 +135,8 @@ end
     all(_ints(x[D+1]) == _WI(1)) && all(abs(x[D]) == _WF(1.0)) && all(foldl(|, ntuple(k -> (@inline; _bits(abs(x[k]))), Val(D - 1))) == _WU(0))
 @inline _is_unit(::_LazyWide{D,true}, x) where {D} =
     all(_ints(x[D+1]) == _WI(1)) && all((x[D] & ~_SIGN) == _WU(1)) && all(foldl(|, ntuple(k -> (@inline; x[k]), Val(D - 1))) == _WU(0))
+@inline _is_zero(::_LazyWide{D,false}, x) where {D} = all(foldl(|, ntuple(k -> (@inline; _bits(abs(x[k]))), Val(D))) == _WU(0)) && all(_ints(x[D+1]) <= _WI(WideFloats.ELIM))
+@inline _is_zero(::_LazyWide{D,true}, x) where {D} = all(foldl(|, ntuple(k -> (@inline; x[k]), Val(D))) & ~_SIGN == _WU(0)) && all(_ints(x[D+1]) <= _WI(WideFloats.ELIM))
 @inline _acc_unit(b::_LazyWide{D,false}, a, x, y) where {D} =
     _acc_add(b, a, ntuple(k -> (@inline; k == 1 ? _WI(0) : _digit_int(x[D] * y[max(k - 1, 1)])), Val(D + 1)), _ints(y[D+1]))
 @inline function _acc_unit(b::_LazyWide{D,true}, a, x, y) where {D}
@@ -198,6 +203,16 @@ _max_terms(b::_LazyComplex) = _max_terms(b.b) ÷ 2
     ar, ai = _halves(a); xr, xi = _halves(x); yr, yi = _halves(y); r = b.b
     (_acc_mul(r, _acc_mul(r, ar, xr, yr), _value_neg(r, xi), yi)..., _acc_mul(r, _acc_mul(r, ai, xr, yi), xi, yr)...)
 end
+@inline _is_real(b::_LazyComplex, x) = _is_zero(b.b, _halves(x)[2])
+@inline _is_unit(b::_LazyComplex, x) = _is_real(b, x) && _is_unit(b.b, _halves(x)[1])
+@inline function _acc_real(b::_LazyComplex, a, x, y)
+    ar, ai = _halves(a); xr = _halves(x)[1]; yr, yi = _halves(y)
+    (_acc_mul(b.b, ar, xr, yr)..., _acc_mul(b.b, ai, xr, yi)...)
+end
+@inline function _acc_unit(b::_LazyComplex, a, x, y)
+    ar, ai = _halves(a); xr = _halves(x)[1]; yr, yi = _halves(y)
+    (_acc_unit(b.b, ar, xr, yr)..., _acc_unit(b.b, ai, xr, yi)...)
+end
 @inline _acc_round(b::_LazyComplex, a) = (h = _halves(a); (_acc_round(b.b, h[1])..., _acc_round(b.b, h[2])...))
 @inline _acc_carry(b::_LazyComplex, a) = (h = _halves(a); (_acc_carry(b.b, h[1])..., _acc_carry(b.b, h[2])...))
 function _neg_inv(b::_LazyComplex, x)
@@ -240,6 +255,8 @@ end
 @inline _acc_round(b::_LazyLoss, a) = _acc_round(b.b, _sums(b, a))
 @inline _value_mul(b::_LazyLoss, x, y) = _value_mul(b.b, x, y)
 @inline _is_unit(b::_LazyLoss, x) = _is_unit(b.b, x)
+@inline _is_real(b::_LazyLoss, x) = _is_real(b.b, x)
+@inline _acc_real(b::_LazyLoss, a, x, y) = _with_size(b, _acc_real(b.b, _sums(b, a), x, y), _term_size(b, a, x, y))
 @inline _value(b::_LazyLoss, c::Float64) = _value(b.b, c)
 @inline _from_lanes(b::_LazyLoss, x::NTuple{8,Any}) = _from_lanes(b.b, x)
 @inline _to_lane(b::_LazyLoss, x, l) = _to_lane(b.b, x, l)
