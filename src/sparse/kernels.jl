@@ -208,6 +208,51 @@ end
 @inline _from_lanes(b::_LazyComplex, x::NTuple{8,<:Complex}) = (_from_lanes(b.b, map(real, x))..., _from_lanes(b.b, map(imag, x))...)
 @inline _to_lane(b::_LazyComplex, x, l) = (h = _halves(x); complex(_to_lane(b.b, h[1], l), _to_lane(b.b, h[2], l)))
 
+# ---- any of these with the digits lost in the pivots ----------------------------------------------------------------------------------
+# One more number in every accumulator: the size of its largest term, as an exponent of 2.
+struct _LazyLoss{B<:_LazyArith} <: _LazyArith
+    b::B
+    _LazyLoss(b::B) where {B<:_LazyArith} = new{B}(b)
+end
+const _SIZE_ZERO = -(1 << 55)
+const _SIZE_INF = 1 << 47                  # Inf and NaN are above it, all finite numbers below
+_nacc(b::_LazyLoss) = _nacc(b.b) + 1
+_nval(b::_LazyLoss) = _nval(b.b)
+_acc_type(b::_LazyLoss) = _acc_type(b.b)
+_val_type(b::_LazyLoss) = _val_type(b.b)
+_max_terms(b::_LazyLoss) = _max_terms(b.b)
+@inline function _float_size(x::_WF)
+    n = ((_ints(x) >> 52) & _WI(0x7ff)) - 1023
+    vifelse(x == _WF(0.0), _WI(_SIZE_ZERO), vifelse(n == _WI(1024), _WI(2_SIZE_INF), n))
+end
+"log2 |x|, rounded down or one less"
+@inline _size(::_LazyMF, x) = _float_size(x[1])
+@inline _size(::_LazyWide{D,false}, x) where {D} = _float_size(x[D]) + 52(_ints(x[D+1]) - 1)
+@inline _size(::_LazyWide{D,true}, x) where {D} = _float_size(WideFloats.tofloat(x[D] & ~_SIGN)) + 52(_ints(x[D+1]) - 1)
+@inline _size(b::_LazyComplex, x) = (h = _halves(x); max(_size(b.b, h[1]), _size(b.b, h[2])))
+@inline _sums(::_LazyLoss, a::NTuple{L}) where {L} = ntuple(k -> a[k], Val(L - 1))
+@inline _with_size(b::_LazyLoss, a, n::_WI) = (a..., reinterpret(_acc_type(b), n))
+@inline _term_size(b::_LazyLoss, a, x, y) = max(_ints(a[end]), _size(b.b, x) + _size(b.b, y))
+@inline _acc_zero(b::_LazyLoss) = _with_size(b, _acc_zero(b.b), _WI(4_SIZE_ZERO))
+@inline _acc_mul(b::_LazyLoss, a, x, y) = _with_size(b, _acc_mul(b.b, _sums(b, a), x, y), _term_size(b, a, x, y))
+@inline _acc_unit(b::_LazyLoss, a, x, y) = _with_size(b, _acc_unit(b.b, _sums(b, a), x, y), _term_size(b, a, x, y))
+@inline _acc_carry(b::_LazyLoss, a) = _with_size(b, _acc_carry(b.b, _sums(b, a)), _ints(a[end]))
+@inline _acc_round(b::_LazyLoss, a) = _acc_round(b.b, _sums(b, a))
+@inline _value_mul(b::_LazyLoss, x, y) = _value_mul(b.b, x, y)
+@inline _is_unit(b::_LazyLoss, x) = _is_unit(b.b, x)
+@inline _value(b::_LazyLoss, c::Float64) = _value(b.b, c)
+@inline _from_lanes(b::_LazyLoss, x::NTuple{8,Any}) = _from_lanes(b.b, x)
+@inline _to_lane(b::_LazyLoss, x, l) = _to_lane(b.b, x, l)
+_neg_inv(b::_LazyLoss, x) = _neg_inv(b.b, x)
+
+# What is noted about the pivots: lanes in which one was zero (integers modulo primes), or the digits lost. a: the accumulator, x: its value
+@inline _note_none(::_LazyArith) = Vec{8,Bool}(false)
+@inline _note_none(::_LazyLoss) = _WI(0)
+@inline _note_pivot(::_LazyArith, note, a, x) = note
+@inline _note_pivot(b::_LazyLoss, note, a, x) = (n = _size(b.b, x); max(note, vifelse(n > _WI(_SIZE_INF), _WI(-_SIZE_ZERO), _ints(a[end]) - n)))
+_note_join(m::Vec{8,Bool}, n::Vec{8,Bool}) = m | n
+_note_join(m::_WI, n::_WI) = max(m, n)
+
 # ---- integers modulo eight primes below 2^50 (Montgomery form with R = 2^52) --------------------------------------------------------
 # An accumulator (lo, hi) stands for (lo + 2^52 hi) / R. Pivot rows are kept times R, all other values as they are, so that the sum of the
 # products x (v R) is rounded to the plain number.

@@ -73,19 +73,13 @@ function LinearAlgebra.ldiv!(F::LinearAlgebra.QR{Complex{T},<:_CxMat{T}}, B::Abs
 end
 
 # --- triangular solves ---
-for (Tri, low) in ((:UpperTriangular, false), (:LowerTriangular, true))
-    @eval LinearAlgebra.ldiv!(A::LinearAlgebra.$Tri{Complex{T},<:_CxMat{T}}, B::StridedVecOrMat{Complex{T}}) where {T<:_HPAnyReal} =
-        _cx_ldiv!(A, B, (P, i, j) -> P[i, j], $low)
-    @eval LinearAlgebra.ldiv!(A::LinearAlgebra.$Tri{Complex{T},<:Adjoint{Complex{T},<:_CxMat{T}}}, B::StridedVecOrMat{Complex{T}}) where {T<:_HPAnyReal} =
-        _cx_ldiv!(A, B, (P, i, j) -> conj(P[j, i]), $low)
-end
-function _cx_ldiv!(A, B::StridedVecOrMat{Complex{T}}, get::G, low::Bool) where {T,G}
+function LinearAlgebra.ldiv!(A::_HPAnyTri{Complex{T}}, B::StridedVecOrMat{Complex{T}}) where {T<:_HPAnyReal}
     n = size(A, 1); size(B, 1) == n || throw(DimensionMismatch("B has $(size(B, 1)) rows, A is $n × $n"))
-    P = parent(A); P isa Adjoint && (P = parent(P)); W = _cx_type(B isa AbstractVector ? P : P)
-    X = W === nothing ? nothing : _cx_in(W, reshape(B, n, :))
+    P = parent(_dense_tri(A)); W = _cx_type(P); X = W === nothing ? nothing : _cx_in(W, reshape(B, n, :))
     (W === nothing || !_allfinite(X)) && return (_generic(LinearAlgebra.ldiv!, Tuple{LinearAlgebra.UpperOrLowerTriangular,AbstractVecOrMat}, A, B); B)
-    @inbounds for i in 1:n; iszero(P[i, i]) && throw(SingularException(i)); end
-    F = _cx_in(W, P); _cx_put!(B, _cx_tri_solve!(X, (i, j) -> get(F, i, j), n, low))
+    F = _cx_in(W, P)
+    @inbounds for i in 1:n; iszero(F[i, i]) && throw(SingularException(i)); end
+    _cx_put!(B, _cx_tri_solve!(X, (i, j) -> (@inbounds F[i, j]), n, A isa Union{LowerTriangular,UnitLowerTriangular}))
 end
 
 # --- Cholesky ---
@@ -117,18 +111,14 @@ function eigen_refine(A::AbstractMatrix{Complex{BigFloat}}, B::Union{Nothing,Abs
     setprecision(() -> (_cx_out(BigFloat, λ), _cx_out(BigFloat, X), info), BigFloat, _prec(A))
 end
 eigen_refine(A::Hermitian; kw...) = eigen_refine(Matrix(A); kw...)
-"Whether the numbers of A are in the range of Float64, where the refinements start."
-_cx_starts(A) = (m = _maxabs(A); isfinite(m) && (iszero(m) || m > 1e-290))
 function _cx_eigen(A::_CxHerm{T}, sortby, kws, nmin::Int=_LA_LU_MIN) where {T}
     P = _cx_mirror!(parent(A), A.uplo == 'U'); n = size(P, 1); by = sortby === nothing ? (;) : (; sortby); W = isempty(kws) ? _cx_type(P, nmin) : nothing
     if W !== nothing
         F = _cx_in(W, P)
-        if _cx_starts(F)
-            λ, X, info = eigen_refine(F)
-            if info.iters < 30 || info.corr <= 64 * n * _eps_of(X)
-                p = sortby === nothing ? sortperm(λ) : sortperm(λ; by=sortby)
-                return _cx_out(T, λ[p]), _cx_out(T, X[:, p])
-            end
+        λ, X, info = eigen_refine(F)
+        if info.iters < 30 || info.corr <= 64 * n * _eps_of(X)
+            p = sortby === nothing ? sortperm(λ) : sortperm(λ; by=sortby)
+            return _cx_out(T, λ[p]), _cx_out(T, X[:, p])
         end
     end
     F = _eigen_direct(P; kws..., by...); F.values, F.vectors
@@ -163,22 +153,21 @@ function LinearAlgebra.svd!(A::_CxMat{T}; full::Bool=false, alg=nothing, atol::R
     W = full || !iszero(atol) || !iszero(rtol) || !isempty(kws) ? nothing : _cx_type(A)
     if W !== nothing
         F = _cx_in(W, A)
-        if _cx_starts(F)
-            U, σ, V, info = svd_refine(F)
-            if info.iters < 30 || info.corr <= 64 * max(size(A)...) * _eps_of(U)
-                p = sortperm(σ; rev=true)
-                return LinearAlgebra.SVD(_cx_out(T, U[:, p]), _cx_out(T, σ[p]), _cx_out(T, _ct(V[:, p])))
-            end
+        U, σ, V, info = svd_refine(F)
+        if info.iters < 30 || info.corr <= 64 * max(size(A)...) * _eps_of(U)
+            p = sortperm(σ; rev=true)
+            return LinearAlgebra.SVD(_cx_out(T, U[:, p]), _cx_out(T, σ[p]), _cx_out(T, _ct(V[:, p])))
         end
     end
-    _generic(LinearAlgebra.svd!, Tuple{StridedMatrix}, A; full, atol, rtol, kws...)::LinearAlgebra.SVD{Complex{T},T,Matrix{Complex{T}},Vector{T}}
+    _generic_svd!(A; full, atol, rtol, kws...)::LinearAlgebra.SVD{Complex{T},T,Matrix{Complex{T}},Vector{T}}
 end
 LinearAlgebra.svdvals!(A::_CxMat{T}; kws...) where {T<:_HPAnyReal} =
-    !isempty(kws) || _cx_type(A) === nothing ? _generic(LinearAlgebra.svdvals!, Tuple{StridedMatrix}, A; kws...)::Vector{T} : svd!(A).S
+    !isempty(kws) || _cx_type(A) === nothing ? _generic_svdvals!(A; kws...)::Vector{T} : svd!(A).S
 
 # --- eigenvalues of general matrices ---
 "As `_eigen_general` of a real matrix, without its pairs: X ← X (I + E) from W = X⁻¹ A X; values within 1e−10‖A‖ form a block, which is solved at the end."
 function _eigen_general(A::Matrix{Complex{T}}; maxit::Int=12, depth::Int=0) where {T<:_LReal}
+    ea = _scale_exponent(A); ea == 0 || return ((λ1, X1) = _eigen_general(_times_pow2(A, -ea); maxit, depth); (_times_pow2(λ1, ea), X1))
     n = size(A, 1); u = _eps_of(A); A64 = ComplexF64.(A); nA = max(opnorm(A64, 1), floatmin(Float64)); C = Complex{T}
     w, _, V64 = LinearAlgebra.LAPACK.geev!('N', 'V', A64)
     blocks, perm = _value_blocks(w, 1e-10 * nA); X = C.(V64[:, perm]); W = X; corr = prev = Inf
@@ -240,4 +229,5 @@ function LinearAlgebra.eigen!(A::_CxMat{T}; permute::Bool=true, scale::Bool=true
     LinearAlgebra.Eigen(_cx_out(T, λ[p]), _cx_out(T, X[:, p]))
 end
 LinearAlgebra.eigvals!(A::_CxMat{T}; sortby::Union{Function,Nothing}=LinearAlgebra.eigsortby, kws...) where {T<:_HPAnyReal} =
-    LinearAlgebra.ishermitian(A) || _cx_type(A) === nothing ? _generic(LinearAlgebra.eigvals!, Tuple{StridedMatrix}, A; sortby, kws...) : eigen!(A; sortby).values
+    LinearAlgebra.ishermitian(A) || !isempty(kws) || _cx_type(A) === nothing ? _generic_eigvals!(A; sortby, kws...) :
+        @something(_eigvals_refined(A, sortby), _generic_eigvals!(A; sortby))

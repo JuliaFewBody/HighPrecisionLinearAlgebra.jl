@@ -106,6 +106,7 @@ using HighPrecisionLinearAlgebra, WideFloats, SparseArrays
 # D - C A⁻¹ B for the rows [A B; C D]: pivots[i] is the column that row i eliminates, 0 for the rows of the result
 S = SparseElimination(M, pivots)                  # M::SparseMatrixCSC
 R = eliminate(S, V)                               # V[:, j]: nonzeros of matrix j; R[:, j]: its results, at result_positions(S)
+R, loss = eliminate(S, V; loss=true)              # and about how many bits cancellation cost in the pivots, for each column
 R, ok = eliminate_mod(S, N, elimination_primes(size(N, 2)))      # integers, each column modulo its own prime below 2^50
 
 F = SparseSolver(A)                               # A x = b for many matrices like A

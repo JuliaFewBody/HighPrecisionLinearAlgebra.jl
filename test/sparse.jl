@@ -56,6 +56,28 @@ end
         @test !isfinite(eliminate(z, Wide256[0, 1, 1, 1])[1]) && !isfinite(eliminate(z, Float64x2[0, 1, 1, 1])[1])
     end
 
+    @testset "lost digits" begin
+        # rows [a b c; d e f; g h 0]: the second pivot is e - d b / a
+        S = SparseElimination(3, [1, 4, 7, 9], [1, 2, 3, 1, 2, 3, 1, 2], [1, 2, 0]); p(e) = [3, 5, 1, 6, e, 7, 2, 4]
+        for T in types
+            P = [T.(p(big(10) + big(2.0)^-n))[i] for i in 1:8, n in (2, 20, 33, 50, 5, 10, 40, 44, 90)]; R, loss = eliminate(S, P; loss=true)
+            @test R == eliminate(S, P) && loss isa Vector{Float64} && all(abs.(loss .- log2(10) .- (2, 20, 33, 50, 5, 10, 40, 44, 90)) .<= 3)
+            @test eliminate(S, P[:, 2]; loss=true) == (R[:, 2], loss[2])
+            @test eliminate(S, T.(p(0)); loss=true)[2] <= 2 && eliminate(S, T.(p(10)); loss=true)[2] >= bits(T) - 5      # no cancellation; all digits
+        end
+        @test eliminate(S, Wide256.(p(NaN)); loss=true)[2] == Inf && eliminate(S, Float64x4.(p(NaN)); loss=true)[2] == Inf
+        n = 90; M = example(n, 12, 9; r=3); S = SparseElimination(M, [1:n; zeros(Int, 9)]); P = float.(nonzeros(M)) .* (1 .+ rand(length(nonzeros(M)), 9) ./ 64); old = HP._SPARSE_TEAM[]
+        r, l = eliminate(S, big.(P); loss=true); l2 = similar(l); R = similar(Wide256.(r))
+        try
+            for team in (1, 4), T in (Wide256, Float64x4, Complex{Wide256})
+                HP._SPARSE_TEAM[] = team; @test all(abs.(eliminate(S, T.(P); loss=true)[2] .- l) .<= 3)
+            end
+        finally; HP._SPARSE_TEAM[] = old; end
+        @test eliminate!(R, S, Wide256.(P); loss=l2) === R && all(abs.(l2 .- l) .<= 3)
+        @test_throws DimensionMismatch eliminate!(R, S, Wide256.(P); loss=zeros(3))
+        x, y = eliminate(S, P; loss=true); @test x ≈ r && all(abs.(y .- l) .<= 3)                   # Float64
+    end
+
     @testset "threads that share one elimination" begin
         n, m, k = 90, 12, 9; M = example(n, m, k); S = SparseElimination(M, [1:n; zeros(Int, k)]); old = HP._SPARSE_TEAM[]
         q = elimination_primes(20); N = repeat(nonzeros(M), 1, 20); small = [Int(q[1]) 5 1; 1 1 1; 1 1 1; 1 1 1]; z = SparseElimination(2, [1, 3, 5], [1, 2, 1, 2], [1, 0])

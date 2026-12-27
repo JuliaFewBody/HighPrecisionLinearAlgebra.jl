@@ -1,5 +1,18 @@
 # Changes
 
+## 0.1.7
+
+**Wrong results corrected**
+- `eigen` and `eigvals` of symmetric and Hermitian matrices, `eigen(A, B)`, `svd` and `svdvals` had only the accuracy of `Float64` if the elements were larger than about 1e154, and eigenvalues of symmetric matrices were wrong for elements around 1e-200. Matrices are now multiplied by a power of 2 first. `Float64x2` to `Float64x4` gave `NaN` already around 1e100 in small problems.
+
+**Speed**
+- `WideFloat`: eigenvalues and singular values are computed on the numbers themselves, without a copy in `BigFloat`, and `eigvals` of general real matrices uses the refinement from `Float64`. On one thread `eigvals` of a general 100 × 100 matrix is 8 to 12 times faster, `svdvals` 2 times, and 20 to 50 times for small matrices.
+- `A \ B` with complex triangles is 7 to 12 times faster (n = 100 to 200). Transposed triangles and `B / A` with a triangle also use the fast solvers.
+- WideFloats.jl 0.1.6, whose products use AVX-512 IFMA where the CPU has it: triangular solves with `Wide512` are 1.4 to 1.8 times faster.
+
+**New**
+- `eliminate(S, P; loss=true)` also returns about how many bits were lost by cancellation in the pivots of each point.
+
 ## 0.1.6
 
 Everything since 0.1.5.

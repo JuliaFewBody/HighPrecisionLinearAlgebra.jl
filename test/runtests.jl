@@ -5,7 +5,7 @@
 # test/Project.toml: julia -e 'include("test/setup.jl"); include("test/sparse.jl")'
 using HighPrecisionLinearAlgebra
 const FILES = [                      # the longest ones first
-    "linalg_eigen.jl", "eigen_cluster.jl", "factor_review.jl", "wide_products.jl", "parallel_wide.jl", "threads_paths.jl", "complex.jl", "linalg_qr.jl",
+    "linalg_eigen.jl", "scaled_values.jl", "triangular_forms.jl", "eigen_cluster.jl", "factor_review.jl", "wide_products.jl", "parallel_wide.jl", "threads_paths.jl", "complex.jl", "linalg_qr.jl",
     "linalg_structured.jl", "products.jl", "linalg_lu.jl", "complex_factor.jl", "qr_left.jl", "batch.jl", "linalg_chol.jl", "refine.jl", "cholesky.jl",
     "numbertypes.jl", "linalg_mul.jl", "linalg_eigen_general.jl", "cholesky_wide.jl", "sparse.jl", "linalg_eigen_gen.jl", "lu_left.jl", "storage.jl",
     "cholesky_left_sme.jl", "linalg_qrcp.jl", "gemm_review.jl", "int8.jl", "wide_packed.jl", "bigfloat_entry.jl", "gemm_memory.jl", "ifma_reach.jl", "layers.jl"]

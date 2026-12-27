@@ -401,3 +401,36 @@ function _bwd_upper_unit!(B::AbstractMatrix{BigFloat}, U::AbstractMatrix{BigFloa
         for i in 1:k-1; y = B[i, j]; mpfr_fma!(y, U[i, k], nb, y); end
     end
 end
+
+# Transposed triangles, and triangles on the right side: solved with a copy of the triangle, which costs little beside the solve. (Complex
+# triangles: eigen/complex.jl.)
+const _Transposed{T} = LinearAlgebra.AdjOrTrans{T,<:StridedMatrix{T}}
+const _HPTransTri{T} = Union{UpperTriangular{T,<:_Transposed{T}},LowerTriangular{T,<:_Transposed{T}},UnitUpperTriangular{T,<:_Transposed{T}},UnitLowerTriangular{T,<:_Transposed{T}}}
+const _HPAnyTri{T} = Union{_HPTri{T},_HPTransTri{T}}
+"The triangle A, or its transpose, in a new dense matrix; what the other half of its storage has is not read (it may be undefined)."
+function _dense_tri(A::AbstractMatrix{T}, flip::Bool=false) where {T}
+    n = size(A, 1); F = zeros(T, n, n); up = A isa Union{UpperTriangular,UnitUpperTriangular}
+    @inbounds for j in 1:n, i in (up ? (1:j) : (j:n)); flip ? (F[j, i] = A[i, j]) : (F[i, j] = A[i, j]); end
+    unit = A isa Union{UnitUpperTriangular,UnitLowerTriangular}
+    up ⊻ flip ? (unit ? UnitUpperTriangular(F) : UpperTriangular(F)) : (unit ? UnitLowerTriangular(F) : LowerTriangular(F))
+end
+function LinearAlgebra.ldiv!(A::_HPTransTri{T}, B::StridedVecOrMat{T}) where {T<:_HPAnyReal}
+    _MATMUL[] === :generic && return (_generic(LinearAlgebra.ldiv!, Tuple{LinearAlgebra.UpperOrLowerTriangular,AbstractVecOrMat}, A, B); B)
+    ldiv!(_dense_tri(A), B)
+end
+function _ldiv_to!(C, A, B)
+    size(C) == size(B) || throw(DimensionMismatch(lazy"C has size $(size(C)), B has size $(size(B))"))
+    C === B || copyto!(C, B)
+    ldiv!(A, C)
+end
+LinearAlgebra.ldiv!(C::StridedVecOrMat{T}, A::_HPTransTri{T}, B::StridedVecOrMat{T}) where {T<:_HPAnyReal} = _ldiv_to!(C, A, B)
+LinearAlgebra.ldiv!(C::StridedVecOrMat{Complex{T}}, A::_HPAnyTri{Complex{T}}, B::StridedVecOrMat{Complex{T}}) where {T<:_HPAnyReal} = _ldiv_to!(C, A, B)
+function _tri_rdiv!(B, A)
+    _MATMUL[] === :generic && return (_generic(LinearAlgebra.rdiv!, Tuple{AbstractMatrix,LinearAlgebra.UpperOrLowerTriangular}, B, A); B)
+    size(B, 2) == size(A, 1) || throw(DimensionMismatch(lazy"B has $(size(B, 2)) columns, A has size $(size(A))"))
+    permutedims!(B, ldiv!(_dense_tri(A, true), permutedims(B)), (2, 1))
+end
+for T in (:T, :(Complex{T}))
+    @eval LinearAlgebra.rdiv!(B::StridedMatrix{$T}, A::_HPAnyTri{$T}) where {T<:_HPAnyReal} = _tri_rdiv!(B, A)
+    @eval Base.:/(B::StridedMatrix{$T}, A::_HPAnyTri{$T}) where {T<:_HPAnyReal} = _tri_rdiv!(copy(B), A)
+end

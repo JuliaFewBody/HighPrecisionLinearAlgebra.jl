@@ -22,7 +22,8 @@
         nothing
     end
     @test Sys.ARCH !== :x86_64 || reaches_ifma(Tuple{typeof(HP._mulmod52),HP._NT8,HP._NT8,HP._NT8,HP._NT8}) !== nothing
-    for T in (Float64x2, Float64x4, HP.WideFloat{6}, HP.WideFloat{11}, BigFloat, Complex{Float64x4}, Complex{HP.WideFloat{6}}, Complex{BigFloat})
+    # On a CPU with IFMA, WideFloats.jl is compiled with these instructions, and every function may use its products.
+    HP.WideFloats.IFMA || for T in (Float64x2, Float64x4, HP.WideFloat{6}, HP.WideFloat{11}, BigFloat, Complex{Float64x4}, Complex{HP.WideFloat{6}}, Complex{BigFloat})
         M = Matrix{T}; V = Vector{T}; H = Hermitian{T,M}; P = Vector{Int}; L = LowerTriangular{T,M}; cx = T <: Complex
         calls = [(*, M, M), (*, M, V), (*, L, M), (*, H, M), (*, Adjoint{T,M}, M), (mul!, M, M, M, Int, Int), (\, M, V), (\, M, M), (\, L, M), (\, L, V), (lu, M), (qr, M),
                  (qr, M, ColumnNorm), (cholesky, H), (eigen, H), (eigvals, H), (eigen, H, H), (eigen, M), (svd, M), (svdvals, M), (inv, M), (gemm_ozaki!, M, M, M), (lu_ozaki!, M),

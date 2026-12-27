@@ -210,6 +210,20 @@ const _EIG_SORTFULL = Ref(true)
 # + 5I) took more than 1000 nested problems at n = 60. After this many, `eigen_refine` starts again from `_eigen_start`.
 const _EIG_MAX_NESTED = 48
 
+# The refinements start in Float64 and estimate errors with it, squares included. A matrix whose largest element is far from 1 is therefore
+# multiplied by a power of 2 first, which is exact, and the values are multiplied back.
+_exponent(x::Real) = iszero(x) ? typemin(Int) : Int(exponent(x))
+_exponent(x::Complex) = max(_exponent(real(x)), _exponent(imag(x)))
+"The power of 2 to divide A by; 0 if the elements are of moderate size (or not finite)."
+function _scale_exponent(A)
+    all(isfinite, A) || return 0
+    e = maximum(_exponent, A; init=typemin(Int)); e == typemin(Int) || abs(e) <= 60 ? 0 : 2 * (e ÷ 2)
+end
+_times_pow2(x::Real, e::Int) = ldexp(x, e)
+_times_pow2(x::MultiFloat{Float64}, e::Int) = x * 2.0^(e ÷ 2) * 2.0^(e - e ÷ 2)
+_times_pow2(x::Complex, e::Int) = Complex(_times_pow2(real(x), e), _times_pow2(imag(x), e))
+_times_pow2(A::AbstractArray, e::Int) = map(x -> _times_pow2(x, e), A)
+
 "Eigenvectors of A x = λ B x in full precision by the direct method: a start for `eigen_refine` that has no clusters left."
 function _eigen_start(A, B)
     B === nothing && return _eigen_direct(copy(A)).vectors
@@ -239,6 +253,11 @@ function eigen_refine(A::AbstractMatrix{T}, B::Union{Nothing,AbstractMatrix{T}}=
     B === nothing || size(B) == (n, n) || throw(DimensionMismatch("B is $(size(B)), A is $n × $n"))
     X0 === nothing || size(X0) == (n, n) || throw(DimensionMismatch("X0 is $(size(X0)), A is $n × $n"))
     n == 0 && return (real(T)[], _zeros_like(A, 0, 0), (iters=0, clusters=0, corr=0.0))
+    ea = _scale_exponent(A); eb = B === nothing ? 0 : _scale_exponent(B)
+    if ea != 0 || eb != 0
+        λ1, X1, info1 = eigen_refine(_times_pow2(A, -ea), B === nothing ? nothing : _times_pow2(B, -eb); X0=X0 === nothing ? nothing : _times_pow2(X0, eb ÷ 2), maxit, verbose, depth, nested)
+        return _times_pow2(λ1, ea - eb), eb == 0 ? X1 : _times_pow2(X1, -eb ÷ 2), info1
+    end
     nA = _frob(A)
     if X0 === nothing
         A64 = _selfadjoint(_tofloat64(A))
@@ -752,7 +771,11 @@ BigFloat: the results have the precision of A's elements, whatever `precision(Bi
 """
 function svd_refine(A::AbstractMatrix{T}; maxit::Int=30, verbose::Bool=false, depth::Int=0) where {T}
     T === BigFloat && _prec(A) != precision(BigFloat) && return _at_prec(() -> svd_refine(A; maxit, verbose, depth), A)
-    m, n = size(A)
+    m, n = size(A); ea = _scale_exponent(A)
+    if ea != 0
+        U1, σ1, V1, info1 = svd_refine(_times_pow2(A, -ea); maxit, verbose, depth)
+        return U1, _times_pow2(σ1, ea), V1, info1
+    end
     if m < n
         V2, σ2, U2, info2 = svd_refine(_ct(A); maxit, verbose, depth)
         return U2, σ2, V2, info2
@@ -893,18 +916,40 @@ end
 const _RefineInfo = @NamedTuple{iters::Int, clusters::Int, corr::Float64}
 const _HPSymEig{T} = Union{Symmetric{T,<:StridedMatrix{T}},Hermitian{T,<:StridedMatrix{T}}}
 _refine_vals_min(::Type{T}) where {T} = T <: MultiFloat{Float64,2} ? 300 : T === BigFloat ? 50 : 100
+_refine_vals_min(::Type{<:WideFloat}) = 3                        # the generic methods need very many steps for them (n = 30 svdvals: 223 ms against 11)
+_refine_from(::Type{T}) where {T} = T <: WideFloat ? 3 : _LA_LU_MIN
+# The generic methods square the elements, which MultiFloat has no room for if they are very large or small.
+function _generic_svd!(A; atol=0, rtol=0, kws...)
+    ea = iszero(atol) ? _scale_exponent(A) : 0; F = _generic(LinearAlgebra.svd!, Tuple{StridedMatrix}, ea == 0 ? A : _times_pow2(A, -ea); atol, rtol, kws...)
+    ea == 0 ? F : LinearAlgebra.SVD(F.U, _times_pow2(F.S, ea), F.Vt)
+end
+function _generic_svdvals!(A; kws...)
+    ea = isempty(kws) ? _scale_exponent(A) : 0; σ = _generic(LinearAlgebra.svdvals!, Tuple{StridedMatrix}, ea == 0 ? A : _times_pow2(A, -ea); kws...)
+    ea == 0 ? σ : _times_pow2(σ, ea)
+end
+function _generic_eigvals!(A; sortby, kws...)
+    LinearAlgebra.LAPACK.chkfinite(A)                         # the generic iteration would not end
+    ea = isempty(kws) ? _scale_exponent(A) : 0; λ = _generic(LinearAlgebra.eigvals!, Tuple{StridedMatrix}, ea == 0 ? A : _times_pow2(A, -ea); sortby, kws...)
+    ea == 0 && return λ
+    λ = _times_pow2(λ, ea); sortby === nothing ? λ : sort!(λ; by=sortby)
+end
+"From this size on the values of a general matrix come from `eigen`, if it converges (it does not for defective ones)."
+_refine_general_min(::Type{T}) where {T} = T <: MultiFloat{Float64,2} ? 300 : T <: WideFloat ? 3 : 24
 
-function LinearAlgebra.eigen!(A::_HPSymEig{T}; sortby::Union{Function,Nothing}=nothing, alg=nothing, kws...) where {T<:_HPReal}
+function LinearAlgebra.eigen!(A::_HPSymEig{T}; sortby::Union{Function,Nothing}=nothing, alg=nothing, kws...) where {T<:_HPAnyReal}
     λ, X = _eigen_la(A, sortby, kws)
     LinearAlgebra.Eigen(λ, X)
 end
 
 function LinearAlgebra.eigvals!(A::_HPSymEig{T}; sortby::Union{Function,Nothing}=nothing, alg=nothing,
-                                kws...) where {T<:_HPReal}
+                                kws...) where {T<:_HPAnyReal}
     if _MATMUL[] === :generic || size(A, 1) < _refine_vals_min(T) || !isempty(kws)
         S = Symmetric(parent(A), A.uplo == 'U' ? :U : :L)
-        return _generic(LinearAlgebra.eigvals!, Tuple{Symmetric{R,M} where {R<:Real,M<:AbstractMatrix{<:R}}}, S; kws...,
-                        (sortby === nothing ? (;) : (; sortby))...)::Vector{T}
+        ea = isempty(kws) ? _scale_exponent(S) : 0; ea == 0 || (S = Symmetric(_times_pow2(Matrix(S), -ea)))
+        λ = _generic(LinearAlgebra.eigvals!, Tuple{Symmetric{R,M} where {R<:Real,M<:AbstractMatrix{<:R}}}, S; kws...,
+                     (sortby === nothing ? (;) : (; sortby))...)::Vector{T}
+        ea == 0 && return λ
+        λ = _times_pow2(λ, ea); return sortby === nothing ? λ : sort!(λ; by=sortby)
     end
     first(_eigen_la(A, sortby, kws))
 end
@@ -912,9 +957,9 @@ end
 # `eigmin`, `eigmax`, `eigvals(A, irange)` and `eigvals(A, vl, vu)` (LinearAlgebra calls these methods; neither this
 # package nor GenericLinearAlgebra had them, review 2026-12-12 #13): all the values, ascending, then the selection;
 # the interval is (vl, vu] as LAPACK's syevr.
-LinearAlgebra.eigvals!(A::_HPSymEig{T}, irange::UnitRange) where {T<:_HPReal} = sort!(eigvals!(A))[irange]
+LinearAlgebra.eigvals!(A::_HPSymEig{T}, irange::UnitRange) where {T<:_HPAnyReal} = sort!(eigvals!(A))[irange]
 
-LinearAlgebra.eigvals!(A::_HPSymEig{T}, vl::Real, vu::Real) where {T<:_HPReal} = filter!(x -> vl < x <= vu, sort!(eigvals!(A)))
+LinearAlgebra.eigvals!(A::_HPSymEig{T}, vl::Real, vu::Real) where {T<:_HPAnyReal} = filter!(x -> vl < x <= vu, sort!(eigvals!(A)))
 
 # The stored triangle of P at precision(BigFloat), new objects (the other triangle may be undefined: LinearAlgebra's
 # copy of a `Symmetric` fills only the stored one). `_fresh_tri!` (ldiv.jl).
@@ -924,7 +969,7 @@ function _eigen_la(A::_HPSymEig{T}, sortby, kws) where {T}
     T === BigFloat && _round_tri!(parent(A), A.uplo)             # the current precision (comment above)
     n = size(A, 1); S = Symmetric(parent(A), A.uplo == 'U' ? :U : :L)
     direct() = (F = _late(eigen_mt, S; kws..., (sortby === nothing ? (;) : (; sortby))...); (F.values::Vector{T}, F.vectors::Matrix{T}))
-    (_MATMUL[] === :generic || n < _LA_LU_MIN || !isempty(kws)) && return direct()
+    (_MATMUL[] === :generic || n < _refine_from(T) || !isempty(kws)) && return direct()
     λ, X, info = _late(eigen_refine, Matrix(S))::Tuple{Vector{T},Matrix{T},_RefineInfo}
     info.iters < 30 || info.corr <= 64 * n * _eps_of(X) || return direct()
     p = sortby === nothing ? sortperm(λ) : sortperm(λ; by=sortby)
@@ -935,21 +980,21 @@ end
 # MethodError before (neither LinearAlgebra nor GenericLinearAlgebra has a generic method). `eigen_refine(A, B)` from
 # LAPACK's `sygvd` on the Float64 rounding; the vectors are B-orthonormal (Vᵀ B V = I), as LAPACK's. There is no
 # generic method to fall back to, so a refinement that does not converge is an ArgumentError.
-function LinearAlgebra.eigen!(A::_HPSymEig{T}, B::_HPSymEig{T}; sortby::Union{Function,Nothing}=nothing) where {T<:_HPReal}
+function LinearAlgebra.eigen!(A::_HPSymEig{T}, B::_HPSymEig{T}; sortby::Union{Function,Nothing}=nothing) where {T<:_HPAnyReal}
     λ, X = _eigen_gen_la(Matrix(Symmetric(parent(A), A.uplo == 'U' ? :U : :L)),
                          Matrix(Symmetric(parent(B), B.uplo == 'U' ? :U : :L)), sortby)
     LinearAlgebra.GeneralizedEigen(λ, X)
 end
-LinearAlgebra.eigvals!(A::_HPSymEig{T}, B::_HPSymEig{T}; sortby::Union{Function,Nothing}=nothing) where {T<:_HPReal} =
+LinearAlgebra.eigvals!(A::_HPSymEig{T}, B::_HPSymEig{T}; sortby::Union{Function,Nothing}=nothing) where {T<:_HPAnyReal} =
     LinearAlgebra.eigen!(A, B; sortby).values
 function LinearAlgebra.eigen!(A::StridedMatrix{T}, B::StridedMatrix{T};
-                              sortby::Union{Function,Nothing}=LinearAlgebra.eigsortby) where {T<:_HPReal}
+                              sortby::Union{Function,Nothing}=LinearAlgebra.eigsortby) where {T<:_HPAnyReal}
     LinearAlgebra.issymmetric(A) && LinearAlgebra.issymmetric(B) || throw(ArgumentError(
         "eigen(A, B): only symmetric A with symmetric positive definite B is supported for $T"))
     LinearAlgebra.GeneralizedEigen(_eigen_gen_la(Matrix(A), Matrix(B), sortby)...)
 end
 LinearAlgebra.eigvals!(A::StridedMatrix{T}, B::StridedMatrix{T};
-                       sortby::Union{Function,Nothing}=LinearAlgebra.eigsortby) where {T<:_HPReal} =
+                       sortby::Union{Function,Nothing}=LinearAlgebra.eigsortby) where {T<:_HPAnyReal} =
     LinearAlgebra.eigen!(A, B; sortby).values
 function _eigen_gen_la(A::Matrix{T}, B::Matrix{T}, sortby) where {T}
     n = LinearAlgebra.checksquare(A)
@@ -964,11 +1009,11 @@ function _eigen_gen_la(A::Matrix{T}, B::Matrix{T}, sortby) where {T}
 end
 
 function LinearAlgebra.svd!(A::StridedMatrix{T}; full::Bool=false, alg=nothing, atol::Real=0, rtol::Real=0,
-                            kws...) where {T<:_HPReal}
+                            kws...) where {T<:_HPAnyReal}
     T === BigFloat && _ldiv_fresh!(A)                            # the current precision (comment above)
     m, n = size(A)
-    direct() = _generic(LinearAlgebra.svd!, Tuple{StridedMatrix}, A; full, atol, rtol, kws...)::LinearAlgebra.SVD{T,T,Matrix{T},Vector{T}}
-    if _MATMUL[] === :generic || min(m, n) < _LA_LU_MIN || full || !iszero(atol) || !iszero(rtol) || !isempty(kws)
+    direct() = _generic_svd!(A; full, atol, rtol, kws...)::LinearAlgebra.SVD{T,T,Matrix{T},Vector{T}}
+    if _MATMUL[] === :generic || min(m, n) < _refine_from(T) || full || !iszero(atol) || !iszero(rtol) || !isempty(kws)
         return direct()
     end
     U, σ, V, info = _late(svd_refine, A)::Tuple{Matrix{T},Vector{T},Matrix{T},_RefineInfo}
@@ -979,9 +1024,9 @@ function LinearAlgebra.svd!(A::StridedMatrix{T}; full::Bool=false, alg=nothing, 
     LinearAlgebra.SVD(U[:, p], σ[p], permutedims(V[:, p]))
 end
 
-function LinearAlgebra.svdvals!(A::StridedMatrix{T}; kws...) where {T<:_HPReal}
+function LinearAlgebra.svdvals!(A::StridedMatrix{T}; kws...) where {T<:_HPAnyReal}
     (_MATMUL[] === :generic || min(size(A)...) < _refine_vals_min(T) || !isempty(kws)) &&
-        return _generic(LinearAlgebra.svdvals!, Tuple{StridedMatrix}, A; kws...)::Vector{T}
+        return _generic_svdvals!(A; kws...)::Vector{T}
     svd!(A).S
 end
 
@@ -994,6 +1039,7 @@ end
 # clustered) make these small systems nearly singular: then an ArgumentError (there is no generic method to fall back to).
 function _eigen_general(A::Matrix{T}; maxit::Int=12, depth::Int=0) where {T}
     T === BigFloat && _prec(A) != precision(BigFloat) && return _at_prec(() -> _eigen_general(A; maxit, depth), A)
+    ea = _scale_exponent(A); ea == 0 || return ((λ1, X1) = _eigen_general(_times_pow2(A, -ea); maxit, depth); (_times_pow2(λ1, ea), X1))
     n = size(A, 1); u = _eps_of(A); prec = _prec_of(A)
     A64 = Float64.(A); nA = max(opnorm(A64, 1), floatmin(Float64))
     wr, wi, _, V64 = LinearAlgebra.LAPACK.geev!('N', 'V', A64)            # (WR, WI, VL, VR)
@@ -1152,7 +1198,7 @@ function _block_sylv(Di::AbstractMatrix{T}, Dj::AbstractMatrix{T}, R::AbstractMa
 end
 
 function LinearAlgebra.eigen!(A::StridedMatrix{T}; permute::Bool=true, scale::Bool=true,
-                              sortby::Union{Function,Nothing}=LinearAlgebra.eigsortby) where {T<:_HPReal}
+                              sortby::Union{Function,Nothing}=LinearAlgebra.eigsortby) where {T<:_HPAnyReal}
     n = LinearAlgebra.checksquare(A)
     n == 0 && return LinearAlgebra.Eigen(T[], zeros(T, 0, 0))
     LinearAlgebra.issymmetric(A) && return LinearAlgebra.eigen!(Symmetric(A); sortby)
@@ -1163,3 +1209,10 @@ function LinearAlgebra.eigen!(A::StridedMatrix{T}; permute::Bool=true, scale::Bo
     end
     LinearAlgebra.Eigen(λ, V)
 end
+function LinearAlgebra.eigvals!(A::StridedMatrix{T}; sortby::Union{Function,Nothing}=LinearAlgebra.eigsortby, kws...) where {T<:_HPAnyReal}
+    n = LinearAlgebra.checksquare(A); generic(B) = _generic_eigvals!(B; sortby, kws...)::Union{Vector{T},Vector{Complex{T}}}
+    _MATMUL[] === :generic || n < _refine_general_min(T) || !isempty(kws) || LinearAlgebra.issymmetric(A) ? generic(A) :
+        @something(_eigvals_refined(A, sortby), generic(A))
+end
+"The values from `eigen`; nothing if its refinement does not converge."
+_eigvals_refined(A, sortby) = try eigen!(copy(A); sortby).values catch e; e isa Union{ArgumentError,LinearAlgebra.LAPACKException} || rethrow(); nothing end

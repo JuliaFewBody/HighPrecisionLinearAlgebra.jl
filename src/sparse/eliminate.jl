@@ -41,9 +41,9 @@ function _SparseWork(b::_LazyArith, S::SparseElimination, v=Vector{_NT8}(undef, 
     _SparseWork(w, v, Vector{_NT8}(undef, 2_PIVOT_GROUP * _nval(b)))
 end
 
-"Eliminate eight matrices; par: the parameters as values. The results are the last S.nres values. Lanes with a zero pivot (modulo primes) are returned."
+"Eliminate eight matrices; par: the parameters as values. The results are the last S.nres values. Returned is what `_note_pivot` keeps."
 function _eliminate8!(b::B, S::SparseElimination, work::_SparseWork, par::Vector{_NT8}) where {B<:_LazyArith}
-    w, v, piv = work.w, work.v, work.piv; bad = Vec{8,Bool}(false); na = 64_nacc(b); nv = 64_nval(b); z = _acc_zero(b)
+    w, v, piv = work.w, work.v, work.piv; bad = _note_none(b); na = 64_nacc(b); nv = 64_nval(b); z = _acc_zero(b)
     GC.@preserve w v piv par @inbounds begin
         W = pointer(w) - na; V = pointer(v) - nv; P = pointer(par) - nv; Q = pointer(piv)
         for g in 1:length(S.group)
@@ -51,7 +51,10 @@ function _eliminate8!(b::B, S::SparseElimination, work::_SparseWork, par::Vector
             for i in rows
                 _eliminate_row!(b, S, i, W, V, P, na, nv)
                 o = V + nv * (S.val[i] - S.pptr[i])
-                if i <= S.nrow; p = W + na * S.piv[i]; _store_vec(Q + nv * (i - first(rows)), _acc_round(b, _load_acc(b, p))); _store_vec(p, z); end
+                if i <= S.nrow
+                    p = W + na * S.piv[i]; a = _load_acc(b, p); x = _acc_round(b, a); bad = _note_pivot(b, bad, a, x)
+                    _store_vec(Q + nv * (i - first(rows)), x); _store_vec(p, z)
+                end
                 for q in S.pptr[i]:S.pptr[i+1]-1
                     p = W + na * S.pcol[q]; _store_vec(o + nv * q, _acc_round(b, _load_acc(b, p))); _store_vec(p, z)
                 end
@@ -127,12 +130,12 @@ end
     end
 end
 function _eliminate8!(b::_LazyArith, S::SparseElimination, team::_SparseTeam, par::Vector{_NT8})
-    team.next[] = 1; team.front[] = 0; team.round[] += Int32(1); bad = fill(Vec{8,Bool}(false), length(team.works))
+    team.next[] = 1; team.front[] = 0; team.round[] += Int32(1); bad = fill(_note_none(b), length(team.works))
     @sync for t in eachindex(bad); @_spawn (bad[t] = _team_rows!(b, S, team, team.works[t], par)); end
-    reduce(|, bad)
+    reduce(_note_join, bad)
 end
 function _team_rows!(b::B, S::SparseElimination, team::_SparseTeam, work::_SparseWork, par::Vector{_NT8}) where {B<:_LazyArith}
-    w, v, piv, done = work.w, work.v, work.piv, team.done; bad = Vec{8,Bool}(false); na = 64_nacc(b); nv = 64_nval(b); z = _acc_zero(b); r = team.round[]
+    w, v, piv, done = work.w, work.v, work.piv, team.done; bad = _note_none(b); na = 64_nacc(b); nv = 64_nval(b); z = _acc_zero(b); r = team.round[]
     GC.@preserve w v piv par done @inbounds begin
         W = pointer(w) - na; V = pointer(v) - nv; P = pointer(par) - nv; Q = pointer(piv); F = pointer(done)
         while (i = Threads.atomic_add!(team.next, 1)) <= length(S.piv)
@@ -145,7 +148,7 @@ function _team_rows!(b::B, S::SparseElimination, team::_SparseTeam, work::_Spars
             end
             o = V + nv * (S.val[i] - S.pptr[i])
             if i <= S.nrow
-                p = W + na * S.piv[i]; _store_vec(Q, _acc_round(b, _load_acc(b, p))); _store_vec(p, z)
+                p = W + na * S.piv[i]; a = _load_acc(b, p); x = _acc_round(b, a); bad = _note_pivot(b, bad, a, x); _store_vec(Q, x); _store_vec(p, z)
                 bad = _neg_inv_group!(b, Q, 1, bad); s = _load_val(b, Q)
                 for q in S.pptr[i]:S.pptr[i+1]-1
                     p = W + na * S.pcol[q]; _store_vec(o + nv * q, _value_mul(b, _acc_round(b, _load_acc(b, p)), s)); _store_vec(p, z)
@@ -186,51 +189,77 @@ _lazy_arith(::Type{Complex{T}}) where {T} = (b = _lazy_arith(T); b === nothing ?
 _lazy_arith(::Type) = nothing
 
 """
-    eliminate(S::SparseElimination, P)
+    eliminate(S::SparseElimination, P; loss=false)
 
 Results of the elimination `S` for the parameters in the columns of the matrix `P` (one column for each point), a matrix with one column
 of results for each point; for a vector `P`, a vector. [`result_positions`](@ref) tells which entries they are.
 
 Points are computed on all threads, and eight at a time for `Float64x2` to `Float64x4`, `WideFloat` and complex numbers of these types; other
 number types work, but slowly. See [`eliminate_mod`](@ref) for integers modulo primes. A pivot that is zero gives `Inf` or `NaN`.
-"""
-eliminate(S::SparseElimination, P::AbstractMatrix) = eliminate!(Matrix{float(eltype(P))}(undef, S.nres, size(P, 2)), S, P)
-eliminate(S::SparseElimination, p::AbstractVector) = vec(eliminate(S, reshape(p, :, 1)))
 
-"`eliminate!(R, S, P)`: [`eliminate`](@ref) with the results in `R`."
-function eliminate!(R::AbstractMatrix{T}, S::SparseElimination, P::AbstractMatrix) where {T}
+With `loss=true` the result is `(R, loss)`. `loss[j]` tells about how many bits were lost by cancellation in the pivots of point `j`: the
+largest value of `log2(largest term of the sum / the sum)` among them, good to about two bits, and `Inf` if a pivot was zero or not finite. It
+is a warning and not a bound of the error, since losses in one row after the other can add up, and the sums that are not pivots are not
+looked at. Points with a large loss can be computed again with more digits:
+
+    R, loss = eliminate(S, P; loss=true)                          # Wide256
+    j = findall(>(60), loss)
+    R[:, j] = eliminate(S, Wide512.(P[:, j]))                     # P must be good to that many digits
+"""
+function eliminate(S::SparseElimination, P::AbstractMatrix; loss::Bool=false)
+    R = Matrix{float(eltype(P))}(undef, S.nres, size(P, 2)); loss || return eliminate!(R, S, P)
+    l = Vector{Float64}(undef, size(P, 2)); eliminate!(R, S, P; loss=l), l
+end
+function eliminate(S::SparseElimination, p::AbstractVector; loss::Bool=false)
+    P = reshape(p, :, 1); loss || return vec(eliminate(S, P))
+    R, l = eliminate(S, P; loss=true); vec(R), l[1]
+end
+
+"`eliminate!(R, S, P; loss=nothing)`: [`eliminate`](@ref) with the results in `R`, and the lost bits in the vector `loss` if there is one."
+function eliminate!(R::AbstractMatrix{T}, S::SparseElimination, P::AbstractMatrix; loss::Union{Nothing,AbstractVector{<:AbstractFloat}}=nothing) where {T}
     _check_points(S, P); size(R) == (S.nres, size(P, 2)) || throw(DimensionMismatch("the results need $(S.nres) × $(size(P, 2)) entries"))
+    loss === nothing || axes(loss, 1) == axes(P, 2) || throw(DimensionMismatch("loss needs $(size(P, 2)) entries"))
     b = _lazy_arith(T)
-    b === nothing ? _eliminate_plain!(R, S, P) : isempty(P) ? _eliminate_plain!(R, S, P) : _late(_eliminate_lazy!, b, R, S, P)
+    b === nothing || isempty(P) ? _eliminate_plain!(R, S, P, loss) : _late(_eliminate_lazy!, loss === nothing ? b : _LazyLoss(b), R, S, P, loss)
     R
 end
 _check_points(S, P) = (Base.require_one_based_indexing(P); size(P, 1) >= S.npar || throw(DimensionMismatch("$(S.npar) parameters are needed, not $(size(P, 1))")); nothing)
-function _eliminate_lazy!(b::B, R::AbstractMatrix{T}, S, P) where {B,T}
-    put(b, work, js, _) = GC.@preserve work begin
+function _eliminate_lazy!(b::B, R::AbstractMatrix{T}, S, P, loss) where {B,T}
+    put(b, work, js, note) = GC.@preserve work begin
         nv = 64_nval(b); o = pointer(work.v) + nv * (S.nval - 1)
         for k in 1:S.nres
             x = _load_val(b, o + nv * k)
             for l in 1:8; (l == 1 || js[l] != js[l-1]) && (R[k, js[l]] = _to_lane(b, x, l)); end
         end
+        loss === nothing || for l in 1:8; loss[js[l]] = note[l] > _SIZE_INF ? Inf : note[l]; end
     end
     _eliminate_points(_ -> b, (k, j) -> convert(T, P[k, j])::T, put, S, size(P, 2))
 end
 
 "One point after the other in any number type."
-function _eliminate_plain!(R::AbstractMatrix{T}, S::SparseElimination, P) where {T}
+function _eliminate_plain!(R::AbstractMatrix{T}, S::SparseElimination, P, loss) where {T}
     @_threads for j in axes(P, 2)
-        w = [zero(T) for _ in 1:S.nslot]; v = [zero(T) for _ in 1:S.nval+S.nres]
+        w = [zero(T) for _ in 1:S.nslot]; v = [zero(T) for _ in 1:S.nval+S.nres]; lost = 0.0
+        size_(x) = Float64(log2(abs(x))); big_ = loss === nothing ? Float64[] : fill(-Inf, S.nslot)        # the largest term of each sum
+        add!(c, x) = (w[c] += x; loss === nothing || (big_[c] = max(big_[c], size_(x))); nothing)
+        clear!(c) = (w[c] = zero(T); loss === nothing || (big_[c] = -Inf); nothing)
         for i in eachindex(S.piv)
-            for k in S.eptr[i]:S.eptr[i+1]-1; w[S.ecol[k]] += T(S.ecoef[k]) * convert(T, P[S.epar[k], j]); end
+            for k in S.eptr[i]:S.eptr[i+1]-1; add!(S.ecol[k], T(S.ecoef[k]) * convert(T, P[S.epar[k], j])); end
             for k in S.uptr[i]:S.uptr[i+1]-1
-                u = S.use[k]; c = S.piv[u]; x = w[c]; w[c] = zero(T); o = S.val[u] - S.pptr[u]
-                for q in S.pptr[u]:S.pptr[u+1]-1; w[S.pcol[q]] += x * v[o+q]; end
+                u = S.use[k]; c = S.piv[u]; x = w[c]; clear!(c); o = S.val[u] - S.pptr[u]
+                for q in S.pptr[u]:S.pptr[u+1]-1; add!(S.pcol[q], x * v[o+q]); end
             end
-            s = one(T); S.piv[i] > 0 && (s = -inv(w[S.piv[i]]); w[S.piv[i]] = zero(T)); o = S.val[i] - S.pptr[i]
-            for q in S.pptr[i]:S.pptr[i+1]-1; v[o+q] = w[S.pcol[q]] * s; w[S.pcol[q]] = zero(T); end
-            for q in S.dptr[i]:S.dptr[i+1]-1; w[S.dcol[q]] = zero(T); end
+            s = one(T); c = S.piv[i]
+            if c > 0
+                loss === nothing || (l = big_[c] - size_(w[c]); lost = isfinite(l) ? max(lost, l) : Inf)
+                s = -inv(w[c]); clear!(c)
+            end
+            o = S.val[i] - S.pptr[i]
+            for q in S.pptr[i]:S.pptr[i+1]-1; v[o+q] = w[S.pcol[q]] * s; clear!(S.pcol[q]); end
+            for q in S.dptr[i]:S.dptr[i+1]-1; clear!(S.dcol[q]); end
         end
         for k in 1:S.nres; R[k, j] = v[S.nval+k]; end
+        loss === nothing || (loss[j] = lost)
     end
 end
 

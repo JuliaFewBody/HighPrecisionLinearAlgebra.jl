@@ -12,6 +12,25 @@ the number of bits, and `T(::BigFloat)` and `BigFloat(::T; precision)` must conv
 defines `T` or in an extension. It is already done for the numbers of WideFloats.jl.
 """
 macro number_type(T)
+    H = @__MODULE__
+    esc(:($H.@_products_and_factors $T; $H.@_eigen_and_svd $T))
+end
+"The part of `@number_type` for eigenvalues and singular values. WideFloat has methods that need no copy, those of eigen/refine.jl."
+macro _eigen_and_svd(T)
+    X = esc(T)
+    H = @__MODULE__
+    quote
+        LinearAlgebra.eigen!(A::$H._HPSymEig{X}; kw...) where {X<:$X} = $H._nt_eigen(X, B -> eigen!(B; kw...), A)
+        LinearAlgebra.eigen!(A::$H._HPSymEig{X}, B::$H._HPSymEig{X}; kw...) where {X<:$X} = $H._nt_eigen(X, (P, Q) -> eigen!(P, Q; kw...), A, B)
+        LinearAlgebra.eigen!(A::StridedMatrix{X}; kw...) where {X<:$X} = $H._nt_eigen(X, B -> eigen!(B; kw...), A)
+        LinearAlgebra.eigen!(A::StridedMatrix{X}, B::StridedMatrix{X}; kw...) where {X<:$X} = $H._nt_eigen(X, (P, Q) -> eigen!(P, Q; kw...), A, B)
+        LinearAlgebra.eigvals!(A::$H._HPSymEig{X}; kw...) where {X<:$X} = $H._nt_out(X, $H._nt_big(B -> eigvals!(B; kw...), A))
+        LinearAlgebra.svd!(A::StridedMatrix{X}; kw...) where {X<:$X} =
+            (F = $H._nt_big(B -> svd!(B; kw...), A); LinearAlgebra.SVD($H._nt_out(X, F.U), $H._nt_out(X, F.S), $H._nt_out(X, F.Vt)))
+        LinearAlgebra.svdvals!(A::StridedMatrix{X}; kw...) where {X<:$X} = $H._nt_out(X, $H._nt_big(B -> svdvals!(B; kw...), A))
+    end
+end
+macro _products_and_factors(T)
     X = esc(T)
     H = @__MODULE__
     quote
@@ -26,14 +45,6 @@ macro number_type(T)
         LinearAlgebra.lu!(A::StridedMatrix{X}, p::LinearAlgebra.RowMaximum; check::Bool=true, allowsingular::Bool=false) where {X<:$X} = $H._nt_lu!(A, p, check, allowsingular)
         LinearAlgebra.qr!(A::StridedMatrix{X}, p::LinearAlgebra.NoPivot) where {X<:$X} = $H._nt_qr!(A, p)
         LinearAlgebra.qr!(A::StridedMatrix{X}, p::LinearAlgebra.ColumnNorm) where {X<:$X} = $H._nt_qr!(A, p)
-        LinearAlgebra.eigen!(A::$H._HPSymEig{X}; kw...) where {X<:$X} = $H._nt_eigen(X, B -> eigen!(B; kw...), A)
-        LinearAlgebra.eigen!(A::$H._HPSymEig{X}, B::$H._HPSymEig{X}; kw...) where {X<:$X} = $H._nt_eigen(X, (P, Q) -> eigen!(P, Q; kw...), A, B)
-        LinearAlgebra.eigen!(A::StridedMatrix{X}; kw...) where {X<:$X} = $H._nt_eigen(X, B -> eigen!(B; kw...), A)
-        LinearAlgebra.eigen!(A::StridedMatrix{X}, B::StridedMatrix{X}; kw...) where {X<:$X} = $H._nt_eigen(X, (P, Q) -> eigen!(P, Q; kw...), A, B)
-        LinearAlgebra.eigvals!(A::$H._HPSymEig{X}; kw...) where {X<:$X} = $H._nt_out(X, $H._nt_big(B -> eigvals!(B; kw...), A))
-        LinearAlgebra.svd!(A::StridedMatrix{X}; kw...) where {X<:$X} =
-            (F = $H._nt_big(B -> svd!(B; kw...), A); LinearAlgebra.SVD($H._nt_out(X, F.U), $H._nt_out(X, F.S), $H._nt_out(X, F.Vt)))
-        LinearAlgebra.svdvals!(A::StridedMatrix{X}; kw...) where {X<:$X} = $H._nt_out(X, $H._nt_big(B -> svdvals!(B; kw...), A))
         $H.gemm_ozaki!(C::AbstractMatrix{X}, A::AbstractMatrix{X}, B::AbstractMatrix{X}; sub::Bool=false, kw...) where {X<:$X} = $H._nt_gemm!(C, A, B, sub; kw...)
         $H.chol_lower_ozaki!(A::StridedMatrix{X}; kw...) where {X<:$X} = $H._nt_chol!($H.chol_lower_ozaki!, A; kw...)
         $H.chol_lower_crt_left!(A::StridedMatrix{X}; kw...) where {X<:$X} = $H._nt_chol!($H.chol_lower_crt_left!, A; kw...)

@@ -101,7 +101,7 @@ include("eigen/complex.jl")
 
 # other number types: copied into BigFloat storage and back
 include("numbertypes.jl")
-@number_type WideFloat
+@_products_and_factors WideFloat
 
 include("precompile.jl")
 
