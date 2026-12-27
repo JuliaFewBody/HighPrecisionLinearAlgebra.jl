@@ -100,7 +100,7 @@ end
                 for _ in 1:200
                     x = [T(ldexp(BigFloat(rand(-big(2)^900:big(2)^900)), -900 + rand(-60:60))) for _ in 1:8, _ in 1:6]; y = [T(ldexp(BigFloat(rand(-big(2)^900:big(2)^900)), -900)) for _ in 1:8, _ in 1:6]
                     v(z, k) = HP._from_lanes(b, ntuple(l -> z[l, k], Val(8)))
-                    r = HP._ifma_call(rounded_sum, b, [v(x, k) for k in 1:6], [v(y, k) for k in 1:6])
+                    r = HP._late(rounded_sum, b, [v(x, k) for k in 1:6], [v(y, k) for k in 1:6])
                     for l in 1:8
                         t = sum(big(x[l, k]) * big(y[l, k]) for k in 1:6) - sum(big(x[l, k]) * big(y[l, k]) for k in 1:5)
                         worst = max(worst, Float64(abs(big(HP._to_lane(b, r, l)) - t) / maximum(abs(big(x[l, k]) * big(y[l, k])) for k in 1:6)))

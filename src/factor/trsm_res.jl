@@ -168,26 +168,7 @@ function _trsm_xres_panel!(P::Vector{Vector{Int16}}, pnl::Int, fX, get::G, M::In
             _digit_rows!(PC, rt.sg, ep, g, 1:nr, kn, cp.B, nw, rt.pcs, v, true, W)
             BLAS.gemm!('N', 'N', 1.0, PC, pw, 0.0, R)
         end
-        g0 = k0 >> 2; sgv = rt.sg; kn4 = 4cld(kn, 4)
-        @inbounds for m in 1:nm
-            Pm = P[m]; pm = cp.p[m]; pi = cp.pinv[m]
-            for r in 1:nr
-                o = (r - 1) * kn; t = (r - 1) * kn4
-                @simd for k in 1:kn
-                    T16[t + k] = unsafe_trunc(Int16, sgv[o+k] * _smod16(R[o+k, m], pm, pi))
-                end
-                for k in kn+1:kn4; T16[t + k] = Int16(0); end
-            end
-            GC.@preserve Pm T16 begin
-                p64 = Ptr{UInt64}(pointer(Pm)); t64 = Ptr{UInt64}(pointer(T16))
-                for gl in 0:(kn4 >> 2)-1
-                    pos = (off + (g0 + gl) * 4w) >> 2
-                    for r in 1:nr
-                        unsafe_store!(p64, unsafe_load(t64, ((r - 1) * kn4 + 4gl) >> 2 + 1), pos + r)
-                    end
-                end
-            end
-        end
+        _sme_pack_chunk!(P, R, rt.sg, T16, cp, nr, kn, w, off + (k0 >> 2) * 4w)
     end
     nothing
 end

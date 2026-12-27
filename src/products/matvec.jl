@@ -7,15 +7,8 @@
 # and partial sums are added in a fixed order, so the result does not depend on the number of threads.
 # `set_matmul!(:generic)` restores LinearAlgebra's own method, as for matrix products.
 
-function LinearAlgebra.mul!(y::StridedVector{T}, A::_HPMat{T}, x::StridedVector{T}, α::Number, β::Number) where {T<:_HPReal}
-    _MATMUL[] === :generic && return invoke(LinearAlgebra.mul!, Tuple{AbstractVector,AbstractVecOrMat,AbstractVector,Number,Number},
-                                            y, A, x, α, β)
-    M, K = size(A)
-    length(x) == K && length(y) == M ||
-        throw(DimensionMismatch(lazy"y has length $(length(y)), A has size $(size(A)), x has length $(length(x))"))
-    !isempty(y) && (Base.mightalias(y, A) || Base.mightalias(y, x)) && throw(ArgumentError("output vector must not be aliased with input"))
-    _hp_mv!(y, A, x, α, β)
-end
+LinearAlgebra.mul!(y::StridedVector{T}, A::_HPMat{T}, x::StridedVector{T}, α::Number, β::Number) where {T<:_HPReal} =
+    (_mul_generic!(y, A, x, α, β) || _hp_mv!(y, A, x, α, β); y)
 
 const _MV_RB = 256      # rows per block
 const _MV_KMIN = 512    # fewest terms per block when the K terms are split

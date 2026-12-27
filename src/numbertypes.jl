@@ -55,7 +55,7 @@ _nt_back!(A, B) = _hp_setall!((i, j) -> _get(eltype(A), B[i, j]), A)
 _nt_out(::Type{X}, B::AbstractArray{BigFloat}) where {X} = _nt_back!(Array{X}(undef, size(B)), B)
 _nt_out(::Type{X}, B::AbstractArray{Complex{BigFloat}}) where {X} = Complex{X}.(B)
 "f(copies of the matrices in BigFloat), at the precision of their type"
-_nt_big(f, A::AbstractMatrix{X}...) where {X} = setprecision(() -> f(map(_nt_in, A)...), BigFloat, precision(X))
+_nt_big(f, A::AbstractMatrix{X}, B::AbstractMatrix{X}...) where {X} = setprecision(() -> f(_nt_in(A), map(_nt_in, B)...), BigFloat, precision(X))
 _nt_generic(n) = _MATMUL[] === :generic || n < _LA_LU_MIN
 # LinearAlgebra's methods are used also for extreme exponents: Julia widens the exponent range of MPFR on one thread only
 
@@ -90,27 +90,9 @@ function _nt_gemm!(C::AbstractMatrix{X}, A, B, sub; kw...) where {X}
     end
     C
 end
-function _nt_mul!(C::StridedMatrix{X}, A, B, α, β) where {X}
-    mode = _MATMUL[]
-    mode === :generic && return invoke(LinearAlgebra.mul!, Tuple{AbstractMatrix,AbstractVecOrMat,AbstractVecOrMat,Number,Number}, C, A, B, α, β)
-    M, K = size(A); K2, N = size(B)
-    K == K2 && size(C) == (M, N) || throw(DimensionMismatch(lazy"C $(size(C)) ≠ A $(size(A)) × B $(size(B))"))
-    !isempty(C) && (Base.mightalias(C, A) || Base.mightalias(C, B)) && throw(ArgumentError("output matrix must not be aliased with input matrix"))
-    iszero(β) ? fill!(C, zero(X)) : isone(β) || (C .*= X(β))
-    iszero(α) && return C
-    meth = mode === :auto ? matmul_method(BigFloat, M, N, K; bits=precision(X)) : mode
-    P = isone(α) || α == -1 ? C : zeros(X, size(C))
-    _hp_gemm!(P, A, B, α == -1, meth)
-    P === C || (C .+= X(α) .* P)
-    C
-end
-function _nt_mv!(y, A, x, α, β)
-    _MATMUL[] === :generic && return invoke(LinearAlgebra.mul!, Tuple{AbstractVector,AbstractVecOrMat,AbstractVector,Number,Number}, y, A, x, α, β)
-    M, K = size(A)
-    length(x) == K && length(y) == M || throw(DimensionMismatch(lazy"y has length $(length(y)), A has size $(size(A)), x has length $(length(x))"))
-    !isempty(y) && (Base.mightalias(y, A) || Base.mightalias(y, x)) && throw(ArgumentError("output vector must not be aliased with input"))
-    _hp_mv!(y, A, x, α, β)
-end
+_nt_mul!(C::StridedMatrix{X}, A, B, α, β) where {X} =
+    (_mul_generic!(C, A, B, α, β) || _hp_mul!(C, A, B, α, β, _mul_method(BigFloat, C, A; bits=precision(X))); C)
+_nt_mv!(y, A, x, α, β) = (_mul_generic!(y, A, x, α, β) || _hp_mv!(y, A, x, α, β); y)
 
 _wide_direct!(A; kw...) = nothing            # WideFloat: factor/cholesky_left_wide.jl
 _wide_mul_direct!(C, A, B, sub; kw...) = false          # WideFloat: products/gemm_wide.jl
@@ -143,7 +125,7 @@ function _nt_sym_back!(A::StridedMatrix{X}, P::SymPacked, up::Bool) where {X}
 end
 function _nt_cholesky!(A::_HPSymH{X}, p, check::Bool) where {X}
     P = parent(A); n = LinearAlgebra.checksquare(P); up = A.uplo == 'U'
-    (_nt_generic(n) || _lower_code(up ? transpose(P) : P) == 2) && return invoke(LinearAlgebra.cholesky!, Tuple{_LA_SYMH,LinearAlgebra.NoPivot}, A, p; check)
+    (_nt_generic(n) || _lower_code(up ? transpose(P) : P) == 2) && return _generic(LinearAlgebra.cholesky!, Tuple{_LA_SYMH,LinearAlgebra.NoPivot}, A, p; check)::LinearAlgebra.Cholesky{X,typeof(P)}
     info = _wide_direct!(up ? transpose(P) : P)
     if info !== nothing
         check && LinearAlgebra.checkpositivedefinite(info)
@@ -157,7 +139,7 @@ function _nt_cholesky!(A::_HPSymH{X}, p, check::Bool) where {X}
     LinearAlgebra.Cholesky(P, A.uplo, info)
 end
 function _nt_lu!(A::StridedMatrix{X}, p, check::Bool, allowsingular::Bool) where {X}
-    (_nt_generic(min(size(A)...)) || !_allfinite(A)) && return LinearAlgebra.generic_lufact!(A, p; check, allowsingular)
+    (_nt_generic(min(size(A)...)) || !_allfinite(A)) && return _late(LinearAlgebra.generic_lufact!, A, p; check, allowsingular)::LinearAlgebra.LU{X,typeof(A),Vector{Int}}
     ipiv = _wide_lu_direct!(A)
     ipiv === nothing || return LinearAlgebra.LU{X,typeof(A),typeof(ipiv)}(A, ipiv, 0)
     F = _nt_big(B -> lu!(B, p; check, allowsingular), A)
@@ -166,7 +148,10 @@ function _nt_lu!(A::StridedMatrix{X}, p, check::Bool, allowsingular::Bool) where
 end
 function _nt_qr!(A::StridedMatrix{X}, p) where {X}
     piv = p isa LinearAlgebra.ColumnNorm
-    (_nt_generic(min(size(A)...)) || !_allfinite(A)) && return piv ? LinearAlgebra.qrfactPivotedUnblocked!(A) : LinearAlgebra.qrfactUnblocked!(A)
+    if _nt_generic(min(size(A)...)) || !_allfinite(A)
+        return piv ? _late(LinearAlgebra.qrfactPivotedUnblocked!, A)::LinearAlgebra.QRPivoted{X,typeof(A),Vector{X},Vector{Int}} :
+                     _late(LinearAlgebra.qrfactUnblocked!, A)::LinearAlgebra.QR{X,typeof(A),Vector{X}}
+    end
     X <: WideFloat && return _hp_qr!(A, p)                                    # as it is, with `_nt_gemm!`
     F = _nt_big(B -> qr!(B, p), A)
     _nt_back!(A, F.factors); τ = _nt_out(X, F.τ)
@@ -175,7 +160,7 @@ end
 function _nt_ldiv!(A::_HPTri{X}, B::StridedMatrix{X}) where {X}
     n = size(A, 1)
     size(B, 1) == n || throw(DimensionMismatch(lazy"A has size $(size(A)), B has $(size(B, 1)) rows"))
-    (_nt_generic(n) || size(B, 2) < (X <: WideFloat ? 4 : _LA_LU_MIN)) && return invoke(LinearAlgebra.ldiv!, Tuple{LinearAlgebra.UpperOrLowerTriangular,AbstractVecOrMat}, A, B)
+    (_nt_generic(n) || size(B, 2) < (X <: WideFloat ? 4 : _LA_LU_MIN)) && return (_generic(LinearAlgebra.ldiv!, Tuple{LinearAlgebra.UpperOrLowerTriangular,AbstractVecOrMat}, A, B); B)
     Base.mightalias(B, parent(A)) && throw(ArgumentError("B must not be aliased with A"))
     X <: WideFloat && (_check_diag(A); return _trsolve!(B, A))                 # as it is, with `_nt_gemm!`
     _nt_back!(B, setprecision(() -> ldiv!(_nt_in(A), _nt_in(B)), BigFloat, precision(X)))
@@ -190,7 +175,7 @@ end
 # `F \ B` and `inv(F)`: both triangles at once, since the solve with L needs the sizes of the rows of U (`_lu_solve_lower!`)
 function LinearAlgebra.ldiv!(F::LinearAlgebra.LU{X,<:StridedMatrix{X}}, B::StridedMatrix{X}) where {X<:WideFloat}
     n = LinearAlgebra.checksquare(F.factors)
-    (_nt_generic(n) || size(B, 2) < 4) && return invoke(LinearAlgebra.ldiv!, Tuple{LinearAlgebra.LU,AbstractVecOrMat}, F, B)
+    (_nt_generic(n) || size(B, 2) < 4) && return (_generic(LinearAlgebra.ldiv!, Tuple{LinearAlgebra.LU,AbstractVecOrMat}, F, B); B)
     F.info > 0 && throw(SingularException(F.info))
     _check_diag(UpperTriangular(F.factors))
     lu_solve!(B, F.factors, convert(Vector{Int}, F.ipiv))

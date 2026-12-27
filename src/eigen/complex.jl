@@ -17,7 +17,7 @@ const _CxHerm{T} = Hermitian{Complex{T},<:_CxMat{T}}
 
 # --- QR ---
 function LinearAlgebra.qr!(A::_CxMat{T}, p::LinearAlgebra.NoPivot) where {T<:_HPAnyReal}
-    W = _cx_type(A); W === nothing && return LinearAlgebra.qrfactUnblocked!(A)
+    W = _cx_type(A); W === nothing && return _late(LinearAlgebra.qrfactUnblocked!, A)::LinearAlgebra.QR{Complex{T},typeof(A),Vector{Complex{T}}}
     F = _cx_in(W, A); Tm = qr_ozaki!(F); nb = size(Tm, 1)
     τ = _cx_out(T, [Tm[(j-1)%nb+1, j] for j in 1:min(size(A)...)])
     LinearAlgebra.QR{Complex{T},typeof(A),typeof(τ)}(_cx_put!(A, F), τ)
@@ -26,17 +26,17 @@ end
 function LinearAlgebra.qr!(A::_CxMat{T}, p::LinearAlgebra.ColumnNorm) where {T<:_HPAnyReal}
     m, n = size(A); k = min(m, n); W = _cx_type(A)
     A64 = W === nothing ? zeros(ComplexF64, 0, 0) : ComplexF64.(A)
-    (W === nothing || !all(isfinite, A64)) && return LinearAlgebra.qrfactPivotedUnblocked!(A)
+    (W === nothing || !all(isfinite, A64)) && return _late(LinearAlgebra.qrfactPivotedUnblocked!, A)::LinearAlgebra.QRPivoted{Complex{T},typeof(A),Vector{Complex{T}},Vector{Int}}
     R64, _, jp = LinearAlgebra.LAPACK.geqp3!(A64); tol = _QRCP_TRUST * max(m, n) * eps(Float64) * abs(R64[1, 1]); r = 0
     while r < k && abs(R64[r+1, r+1]) > tol; r += 1; end
-    r < _LA_LU_MIN && return LinearAlgebra.qrfactPivotedUnblocked!(A)
+    r < _LA_LU_MIN && return _late(LinearAlgebra.qrfactPivotedUnblocked!, A)::LinearAlgebra.QRPivoted{Complex{T},typeof(A),Vector{Complex{T}},Vector{Int}}
     pv = Vector{Int}(jp); F = _cx_in(W, A)[:, pv]; A1 = F[:, 1:r]; Tm = qr_ozaki!(A1); nb = size(Tm, 1)
     τ = Vector{Complex{W}}(undef, k); for j in 1:r; τ[j] = Tm[(j-1)%nb+1, j]; end
     F[:, 1:r] = A1
     if r < n
         A2 = F[:, r+1:n]; qr_mulQ!(A2, A1, Tm; trans=true)
         if r < k
-            G = LinearAlgebra.qrfactPivotedUnblocked!(view(A2, r+1:m, :)); q = Vector{Int}(G.jpvt)
+            G = _late(LinearAlgebra.qrfactPivotedUnblocked!, view(A2, r+1:m, :)); q = Vector{Int}(G.jpvt)
             A2[1:r, :] = A2[1:r, q]; pv[r+1:n] = pv[r+1:n][q]
             for j in r+1:k; τ[j] = G.τ[j-r]; end
         end
@@ -47,11 +47,11 @@ function LinearAlgebra.qr!(A::_CxMat{T}, p::LinearAlgebra.ColumnNorm) where {T<:
 end
 const _CxPackedQ{T} = LinearAlgebra.QRPackedQ{Complex{T},<:_CxMat{T}}
 function LinearAlgebra.lmul!(Q::_CxPackedQ{T}, B::StridedVecOrMat{Complex{T}}) where {T<:_HPAnyReal}
-    _cx_mulq!(B, Q, false) || invoke(LinearAlgebra.lmul!, Tuple{LinearAlgebra.QRPackedQ,AbstractVecOrMat}, Q, B)
+    _cx_mulq!(B, Q, false) || _generic(LinearAlgebra.lmul!, Tuple{LinearAlgebra.QRPackedQ,AbstractVecOrMat}, Q, B)
     B
 end
 function LinearAlgebra.lmul!(aQ::LinearAlgebra.AdjointQ{Complex{T},<:_CxPackedQ{T}}, B::StridedVecOrMat{Complex{T}}) where {T<:_HPAnyReal}
-    _cx_mulq!(B, aQ.Q, true) || invoke(LinearAlgebra.lmul!, Tuple{LinearAlgebra.AdjointQ{<:Any,<:LinearAlgebra.QRPackedQ},AbstractVecOrMat}, aQ, B)
+    _cx_mulq!(B, aQ.Q, true) || _generic(LinearAlgebra.lmul!, Tuple{LinearAlgebra.AdjointQ{<:Any,<:LinearAlgebra.QRPackedQ},AbstractVecOrMat}, aQ, B)
     B
 end
 function _cx_mulq!(B, Q, trans::Bool)
@@ -64,7 +64,7 @@ end
 # the solution with the smallest norm for m < n, as for real matrices (ldiv.jl)
 function LinearAlgebra.ldiv!(F::LinearAlgebra.QR{Complex{T},<:_CxMat{T}}, B::AbstractMatrix{Complex{T}}) where {T<:_HPAnyReal}
     m, n = size(F); W = m >= n || size(B, 1) < n || !(B isa StridedMatrix) ? nothing : _cx_type(F.factors)
-    W === nothing && return invoke(LinearAlgebra.ldiv!, Tuple{LinearAlgebra.QR{Complex{T}},AbstractMatrix{Complex{T}}}, F, B)
+    W === nothing && return (_generic(LinearAlgebra.ldiv!, Tuple{LinearAlgebra.QR{Complex{T}},AbstractMatrix{Complex{T}}}, F, B); B)
     lmul!(adjoint(F.Q), view(B, 1:m, :)); P = _cx_in(W, F.factors)
     M = [j <= i ? conj(P[j, i]) : zero(Complex{W}) for i in 1:n, j in 1:m]; Tq = qr_ozaki!(M)                             # Rᴴ = Q₂ R₂
     Y = zeros(Complex{W}, n, size(B, 2)); Y1 = _cx_in(W, view(B, 1:m, :)); _cx_tri_solve!(Y1, (i, j) -> conj(M[j, i]), m, true); Y[1:m, :] = Y1
@@ -83,7 +83,7 @@ function _cx_ldiv!(A, B::StridedVecOrMat{Complex{T}}, get::G, low::Bool) where {
     n = size(A, 1); size(B, 1) == n || throw(DimensionMismatch("B has $(size(B, 1)) rows, A is $n × $n"))
     P = parent(A); P isa Adjoint && (P = parent(P)); W = _cx_type(B isa AbstractVector ? P : P)
     X = W === nothing ? nothing : _cx_in(W, reshape(B, n, :))
-    (W === nothing || !_allfinite(X)) && return invoke(LinearAlgebra.ldiv!, Tuple{LinearAlgebra.UpperOrLowerTriangular,AbstractVecOrMat}, A, B)
+    (W === nothing || !_allfinite(X)) && return (_generic(LinearAlgebra.ldiv!, Tuple{LinearAlgebra.UpperOrLowerTriangular,AbstractVecOrMat}, A, B); B)
     @inbounds for i in 1:n; iszero(P[i, i]) && throw(SingularException(i)); end
     F = _cx_in(W, P); _cx_put!(B, _cx_tri_solve!(X, (i, j) -> get(F, i, j), n, low))
 end
@@ -93,7 +93,7 @@ function LinearAlgebra.cholesky!(A::_CxHerm{T}, ::LinearAlgebra.NoPivot=LinearAl
     P = parent(A); n = LinearAlgebra.checksquare(P); up = A.uplo == 'U'
     up ? _cx_mirror!(P, true) : _cx_mirror!(P, false)                                                 # the other triangle may be undefined
     W = _cx_type(P)
-    W === nothing && return invoke(LinearAlgebra.cholesky!, Tuple{Hermitian{<:Number},LinearAlgebra.NoPivot}, A, LinearAlgebra.NoPivot(); check)
+    W === nothing && return _generic(LinearAlgebra.cholesky!, Tuple{Hermitian{<:Number},LinearAlgebra.NoPivot}, A, LinearAlgebra.NoPivot(); check)::LinearAlgebra.Cholesky{Complex{T},typeof(P)}
     F = _cx_in(W, P); info = chol_lower!(F, Val(:info)); _cx_put!(P, F)
     check && LinearAlgebra.checkpositivedefinite(info)
     LinearAlgebra.Cholesky(P, A.uplo, info)
@@ -134,7 +134,7 @@ function _cx_eigen(A::_CxHerm{T}, sortby, kws, nmin::Int=_LA_LU_MIN) where {T}
     F = _eigen_direct(P; kws..., by...); F.values, F.vectors
 end
 LinearAlgebra.eigen!(A::_CxHerm{T}; sortby::Union{Function,Nothing}=LinearAlgebra.eigsortby, alg=nothing, kws...) where {T<:_HPAnyReal} =
-    LinearAlgebra.Eigen(_cx_eigen(A, sortby, kws)...)
+    LinearAlgebra.Eigen((_cx_eigen(A, sortby, kws)::Tuple{Vector{T},Matrix{Complex{T}}})...)
 LinearAlgebra.eigvals!(A::_CxHerm{T}; sortby::Union{Function,Nothing}=LinearAlgebra.eigsortby, alg=nothing, kws...) where {T<:_HPAnyReal} =
     first(_cx_eigen(A, sortby, kws))
 LinearAlgebra.eigvals!(A::_CxHerm{T}, irange::UnitRange) where {T<:_HPAnyReal} = sort!(eigvals!(A))[irange]
@@ -171,10 +171,10 @@ function LinearAlgebra.svd!(A::_CxMat{T}; full::Bool=false, alg=nothing, atol::R
             end
         end
     end
-    invoke(LinearAlgebra.svd!, Tuple{StridedMatrix}, A; full, atol, rtol, kws...)
+    _generic(LinearAlgebra.svd!, Tuple{StridedMatrix}, A; full, atol, rtol, kws...)::LinearAlgebra.SVD{Complex{T},T,Matrix{Complex{T}},Vector{T}}
 end
 LinearAlgebra.svdvals!(A::_CxMat{T}; kws...) where {T<:_HPAnyReal} =
-    !isempty(kws) || _cx_type(A) === nothing ? invoke(LinearAlgebra.svdvals!, Tuple{StridedMatrix}, A; kws...) : svd!(A).S
+    !isempty(kws) || _cx_type(A) === nothing ? _generic(LinearAlgebra.svdvals!, Tuple{StridedMatrix}, A; kws...)::Vector{T} : svd!(A).S
 
 # --- eigenvalues of general matrices ---
 "As `_eigen_general` of a real matrix, without its pairs: X ← X (I + E) from W = X⁻¹ A X; values within 1e−10‖A‖ form a block, which is solved at the end."
@@ -240,4 +240,4 @@ function LinearAlgebra.eigen!(A::_CxMat{T}; permute::Bool=true, scale::Bool=true
     LinearAlgebra.Eigen(_cx_out(T, λ[p]), _cx_out(T, X[:, p]))
 end
 LinearAlgebra.eigvals!(A::_CxMat{T}; sortby::Union{Function,Nothing}=LinearAlgebra.eigsortby, kws...) where {T<:_HPAnyReal} =
-    LinearAlgebra.ishermitian(A) || _cx_type(A) === nothing ? invoke(LinearAlgebra.eigvals!, Tuple{StridedMatrix}, A; sortby, kws...) : eigen!(A; sortby).values
+    LinearAlgebra.ishermitian(A) || _cx_type(A) === nothing ? _generic(LinearAlgebra.eigvals!, Tuple{StridedMatrix}, A; sortby, kws...) : eigen!(A; sortby).values

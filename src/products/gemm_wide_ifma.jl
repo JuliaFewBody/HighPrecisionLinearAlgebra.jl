@@ -4,8 +4,8 @@
 _wide_ifma_gemm(C, A, B, K::Int) = _WIDE_GEMM[] && eltype(C) <: _WideElem && _wide_size(_nbits(C)) !== nothing && sum(_input_bits(A, B, _nbits(C), K)) > 1.6 * _nbits(C)
 
 "Residues of x(i, k), i in 1:M and k in 1:K, with the scales e[i], in tiles of 16 rows."
-function _wide_ifma_res!(tiles, e, x, M::Int, K::Int, wc::_WideIfma{D}, bufs) where {D}
-    T = eltype(x.A); X = x.A; F = _IfmaFactor(tiles, 0); el = _el_bytes(_at(x, 1, 1)); ahead = x isa _WideRows ? 4 : 8
+function _wide_res!(tiles, e, x, M::Int, K::Int, wc::_WideIfma{D}, bufs) where {D}
+    T = eltype(x.A); X = x.A; F = _IfmaFactor(tiles, 0); el = _el_bytes(_at(x, 1, 1)); ahead = x isa _Rows ? 4 : 8
     GC.@preserve X _wide_parallel(1:cld(M, 8), max(1, 512 ÷ K)) do slot, gs
         buf = bufs[slot]
         GC.@preserve buf for g in gs
@@ -39,7 +39,7 @@ function _wide_ifma_recon!(C, G::_IfmaSums, eA, eB, j0::Int, nc::Int, neg::Bool,
 end
 
 function _gemm_wide_ifma!(C, A, B, sub::Bool, wc::Int, times)
-    D = Val(_WIDE_SIZES[_wide_size(_nbits(C))])
+    D = _wide_val(_nbits(C))
     times === nothing && _CRT_FROM[] === nothing && _wide_inner(size(A)..., size(B, 2)) && return _gemm_wide_inner!(C, A, B, sub, D)
     times === nothing && _CRT_FROM[] === nothing && _wide_slabs(size(A)..., size(B, 2)) ? _gemm_wide_slabs!(C, A, B, sub, D) : _gemm_wide_ifma!(C, A, B, sub, wc, times, D)
 end
@@ -53,15 +53,13 @@ function _gemm_wide_ifma!(C, A, B, sub::Bool, wc::Int, times, ::Val{D}) where {D
         Bp = [_take!(work, o, UInt64, 6K * nct) for _ in 1:nm]; Gl, Gh = (_take!(work, o, UInt64, 16nT, wc, nm) for _ in 1:2)
         _with_blas_threads(1) do
             _timed(times, :residues) do
-                GC.@preserve A _row_scales!(eA, (i, k) -> _el(A, i, k), 1:M, K, 0)
-                _wide_ifma_res!(AT, eA, _WideRows(A), M, K, w, bufs)
+                _wide_residues!(AT, eA, _Rows(A), M, K, 0, w, bufs)
                 M % 16 in 1:8 && fill!(view(AT[nT], 9:16, :, :), 0)
             end
             for j0 in 0:wc:N-1
                 nc = min(wc, N - j0)
                 _timed(times, :residues) do
-                    GC.@preserve B _row_scales!(eB, (j, k) -> _el(B, k, j0 + j), 1:nc, K, 0)
-                    _wide_ifma_res!(BT, eB, _WideCols(B, j0), nc, K, w, bufs)
+                    _wide_residues!(BT, eB, _Cols(B, j0), nc, K, 0, w, bufs)
                     _wide_parallel(1:nm*nct, 4) do _, r; for q in r; m, jt = divrem(q - 1, nct) .+ 1; _wide_ifma_pack!(Bp[m], BT, m, jt, nc, K); end; end
                 end
                 _timed(times, :products) do
@@ -99,8 +97,7 @@ function _gemm_wide_slabs!(C, A, B, sub::Bool, ::Val{D}) where {D}
     _with_work(nT * _work_size(16, K, nm) + nk * _work_size(6, K, W ÷ 6, nm) + nt * (2_work_size(nb, W, nm) + _work_size(16, nb, nm))) do work
         o = Ref(0); AT = [_take!(work, o, UInt64, 16, K, nm) for _ in 1:nT]; Bp = [_take!(work, o, UInt64, 6, K, W ÷ 6, nm) for _ in 1:nk]
         mem = [(_take!(work, o, UInt64, nb, W, nm), _take!(work, o, UInt64, nb, W, nm), _take!(work, o, UInt64, 16, nb, nm)) for _ in 1:nt]
-        GC.@preserve A _row_scales!(eA, (i, k) -> _el(A, i, k), 1:M, K, 0)
-        _wide_ifma_res!(AT, eA, _WideRows(A), M, K, w, bufs)
+        _wide_residues!(AT, eA, _Rows(A), M, K, 0, w, bufs)
         M % 16 in 1:8 && fill!(view(AT[nT], 9:16, :, :), 0)
         columns(s) = (j0 = W * (s - 1); (j0, min(W, N - j0)))
         function convert_!(q, s, slot)

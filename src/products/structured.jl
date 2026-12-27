@@ -31,31 +31,16 @@ end
 @inline _st_el(A::UnitUpperTriangular, i, j, z, o) = i < j ? parent(A)[i, j] : i == j ? o : z
 @inline _st_el(A::UnitLowerTriangular, i, j, z, o) = i > j ? parent(A)[i, j] : i == j ? o : z
 
-function _hp_struct_mul!(C::StridedMatrix{T}, A, B, α, β) where {T}
-    _MATMUL[] === :generic && return invoke(LinearAlgebra.mul!, Tuple{AbstractMatrix,AbstractVecOrMat,AbstractVecOrMat,Number,Number},
-                                            C, A, B, α, β)
-    size(A, 2) == size(B, 1) && size(C) == (size(A, 1), size(B, 2)) ||
-        throw(DimensionMismatch(lazy"C $(size(C)) ≠ A $(size(A)) × B $(size(B))"))
-    !isempty(C) && (Base.mightalias(C, parent(A)) || Base.mightalias(C, parent(B))) &&
-        throw(ArgumentError("output matrix must not be aliased with input matrix"))
-    mul!(C, _hp_dense(A), _hp_dense(B), α, β)
-end
+_stored(A::_HPStruct) = parent(A)
+_hp_struct_mul!(C, A, B, α, β) = (_mul_generic!(C, A, B, α, β) || mul!(C, _hp_dense(A), _hp_dense(B), α, β); C)
 
 LinearAlgebra.mul!(C::StridedMatrix{T}, A::_HPStruct{T}, B::_HPAny{T}, α::Number, β::Number) where {T<:_HPReal} =
     _hp_struct_mul!(C, A, B, α, β)
 LinearAlgebra.mul!(C::StridedMatrix{T}, A::_HPMat{T}, B::_HPStruct{T}, α::Number, β::Number) where {T<:_HPReal} =
     _hp_struct_mul!(C, A, B, α, β)
 
-function LinearAlgebra.mul!(y::StridedVector{T}, A::_HPStruct{T}, x::StridedVector{T}, α::Number, β::Number) where {T<:_HPReal}
-    _MATMUL[] === :generic && return invoke(LinearAlgebra.mul!, Tuple{AbstractVector,AbstractVecOrMat,AbstractVector,Number,Number},
-                                            y, A, x, α, β)
-    M, K = size(A)
-    length(x) == K && length(y) == M ||
-        throw(DimensionMismatch(lazy"y has length $(length(y)), A has size $(size(A)), x has length $(length(x))"))
-    !isempty(y) && (Base.mightalias(y, parent(A)) || Base.mightalias(y, x)) &&
-        throw(ArgumentError("output vector must not be aliased with input"))
-    _hp_mv!(y, A, x, α, β)
-end
+LinearAlgebra.mul!(y::StridedVector{T}, A::_HPStruct{T}, x::StridedVector{T}, α::Number, β::Number) where {T<:_HPReal} =
+    (_mul_generic!(y, A, x, α, β) || _hp_mv!(y, A, x, α, β); y)
 
 # rows lo:hi of column k (within the block is) that hold stored elements, and whether the unit diagonal adds x[k]
 @inline _st_rows(A::Union{Symmetric,Hermitian}, k, i0, i1) = (i0, i1, false)

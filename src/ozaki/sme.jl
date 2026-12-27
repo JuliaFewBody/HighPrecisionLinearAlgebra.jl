@@ -155,6 +155,34 @@ function _sme_residues!(P::Vector{Vector{Int16}}, e::AbstractVector{Int}, get::G
 end
 
 """
+The residues R[(r−1)·kn + k, m] of a chunk of kn inner indices of nr vectors, times the signs sg, as symmetric Int16 into the packed panels P[m] from
+position `base` on. (1) the residues of each prime into T16, the rows padded with 0 to groups of 4 (one long vectorized loop), (2) element
+(r, 4gl + q + 1) → base + 4w·gl + 4(r − 1) + q: 4 Int16 moved as one UInt64. 1.5 times faster than computing each group of 4 in place.
+"""
+function _sme_pack_chunk!(P, R, sg, T16::Vector{Int16}, cp::_CrtParams, nr::Int, kn::Int, w::Int, base::Int)
+    kn4 = 4cld(kn, 4)
+    @inbounds for m in eachindex(cp.p)
+        Pm = P[m]; pm = cp.p[m]; pi = cp.pinv[m]
+        for r in 1:nr
+            o = (r - 1) * kn; t = (r - 1) * kn4
+            @simd for k in 1:kn
+                T16[t + k] = unsafe_trunc(Int16, sg[o+k] * _smod16(R[o+k, m], pm, pi))
+            end
+            for k in kn+1:kn4; T16[t + k] = Int16(0); end
+        end
+        GC.@preserve Pm T16 begin
+            p64 = Ptr{UInt64}(pointer(Pm)); t64 = Ptr{UInt64}(pointer(T16))
+            for gl in 0:(kn4 >> 2)-1
+                pos = (base + gl * 4w) >> 2
+                for r in 1:nr
+                    unsafe_store!(p64, unsafe_load(t64, ((r - 1) * kn4 + 4gl) >> 2 + 1), pos + r)
+                end
+            end
+        end
+    end
+end
+
+"""
 One panel of `_sme_residues!`, in chunks of `_SME_KC` inner indices: the 16-bit or (`wide`) 32-bit digits of the chunk
 (`_digit_rows!`, with the row scales found first), times 2^{16(q−1)} or 2^{32(q−1)} mod p_m in one dgemm, then the
 symmetric residues are written as Int16 straight into the packed panels (each chunk is a contiguous stretch of every
@@ -180,30 +208,7 @@ function _sme_res_panel!(P::Vector{Vector{Int16}}, pnl::Int, e, get::G, n::Int, 
             BLAS.gemm!('N', 'N', 1.0, PC, pw, 0.0, R)
         end
         @inbounds for t in 1:nn; rt.sg[t] *= sg; end
-        g0 = k0 >> 2
-        sgv = rt.sg; kn4 = 4cld(kn, 4)                             # groups of 4 inner indices (the last padded with 0)
-        # Per prime: (1) the symmetric residues of the chunk into T16, rows padded to kn4 (one long vectorized loop),
-        # (2) element (r, 4gl + q + 1) → off + (g0 + gl)·4w + 4(r − 1) + q: 4 Int16 moved as one UInt64. 1.5 times
-        # faster than computing each group of 4 in place.
-        @inbounds for m in 1:nm
-            Pm = P[m]; pm = cp.p[m]; pi = cp.pinv[m]
-            for r in 1:nr
-                o = (r - 1) * kn; t = (r - 1) * kn4
-                @simd for k in 1:kn
-                    T16[t + k] = unsafe_trunc(Int16, sgv[o+k] * _smod16(R[o+k, m], pm, pi))
-                end
-                for k in kn+1:kn4; T16[t + k] = Int16(0); end
-            end
-            GC.@preserve Pm T16 begin
-                p64 = Ptr{UInt64}(pointer(Pm)); t64 = Ptr{UInt64}(pointer(T16))
-                for gl in 0:(kn4 >> 2)-1
-                    pos = (off + (g0 + gl) * 4w) >> 2
-                    for r in 1:nr
-                        unsafe_store!(p64, unsafe_load(t64, ((r - 1) * kn4 + 4gl) >> 2 + 1), pos + r)
-                    end
-                end
-            end
-        end
+        _sme_pack_chunk!(P, R, rt.sg, T16, cp, nr, kn, w, off + (k0 >> 2) * 4w)
     end
     if nr < w                                                    # vectors beyond n: zero
         @inbounds for m in 1:nm, g in 0:kg-1, r in nr+1:w
@@ -226,8 +231,6 @@ end
 
 "Panels of A per kernel call: a block of A of at most about 6 MiB stays in the L2 cache while the panels of B pass."
 _sme_mc_panels(kg::Int) = max(1, (6 << 20) ÷ (8kg * _SME_MR))
-
-const _SME_KGMAX = 4096    # groups of 4 inner indices per call in `_sme_residue_gemm!` (longer ones accumulate in G)
 
 "One call of the SME kernel (layout of `hpla_sme_job` in deps/sme/hpla_sme.c)."
 struct _SmeJob
@@ -425,27 +428,6 @@ N allows it, and for the Int64 products of one block (M × w × nm) to stay belo
 function _sme_wc(wc::Int, M::Int, N::Int, nm::Int)
     w = max(64, min(wc, cld(N, 4), (256 << 20) ÷ (8 * max(M, 1) * max(nm, 1))))
     min(cld(w, _SME_NR), cld(N, _SME_NR)) * _SME_NR
-end
-
-"""
-G[1:32mp, 1:16np] = Aᵀ B for the packed residues of one prime (A: mp panels, B: np panels, kg groups of 4 inner indices),
-on the calling thread, in calls over blocks of A that stay in the L2 cache (longer inner products accumulate in G).
-"""
-function _sme_residue_gemm!(G::AbstractMatrix{Int64}, PA::Vector{Int16}, PB::Vector{Int16}, mp::Int, np::Int, kg::Int)
-    ldg = stride(G, 2); astride = kg * 4_SME_MR; bstride = kg * 4_SME_NR
-    size(G, 1) >= _SME_MR * mp && size(G, 2) >= _SME_NR * np || throw(DimensionMismatch("G too small"))
-    mcp = _sme_mc_panels(min(kg, _SME_KGMAX))
-    GC.@preserve G PA PB begin
-        pg = pointer(G); pa = pointer(PA); pb = pointer(PB)
-        for g0 in 0:_SME_KGMAX:kg-1
-            gn = min(_SME_KGMAX, kg - g0)
-            for i0 in 0:mcp:mp-1
-                _sme_gemm!(pg + 8 * i0 * _SME_MR, ldg, pa + 2 * (i0 * astride + g0 * 4_SME_MR), astride,
-                           pb + 2 * g0 * 4_SME_NR, bstride, min(mcp, mp - i0), np, gn, g0 > 0)
-            end
-        end
-    end
-    G
 end
 
 "The residue products `backend=:auto` uses: SME if available, else AVX-512 IFMA, else Float64 dgemm (any CPU)."

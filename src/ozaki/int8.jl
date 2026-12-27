@@ -241,25 +241,6 @@ function _int8_gather!(G::Array{Float64,3}, G32::Array{Int32,3}, nd::Int, add::B
 end
 
 """
-Run f(tmp, i1, i2, j) on the blocks of rows i1:i2 (at most `_CRT_RB` rows) of column j ∈ 1:nc of an M1 × nc block, in
-parallel, each task with its own scratch tmps[slot] (as `_recon_blocks!` of products/gemm.jl, which is included later).
-"""
-function _int8_blocks!(f::F, tmps, M1::Int, nc::Int) where {F}
-    nrj = cld(M1, _CRT_RB); njobs = nc * nrj
-    next = Threads.Atomic{Int}(1)
-    @sync for slot in 1:min(length(tmps), njobs)
-        @_spawn begin
-            tmp = tmps[slot]
-            while (q = Threads.atomic_add!(next, 1)) <= njobs
-                j = (q - 1) ÷ nrj + 1; i1 = ((q - 1) % nrj) * _CRT_RB + 1
-                f(tmp, i1, min(i1 + _CRT_RB - 1, M1), j)
-            end
-        end
-    end
-    nothing
-end
-
-"""
 `gemm_ozaki!` with Int8 residue products (`backend=:int8`: `dev = Val(:cpu)`; `:int8_cuda`: `Val(:cuda)`, CUDA
 extension), with the moduli ≤ 256 or, with `mixed`, the mixed CRT (`_int8_moduli`). A's residues are made once and
 copied to the device; B's wc columns at a time. The products of each block of columns (one Int8 gemm per modulus ≤ 256,
@@ -307,7 +288,7 @@ function _gemm_ozaki_int8!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::Abstra
                     end
                 end
                 _timed(times, :reconstruction) do
-                    _int8_blocks!(tmps, M1, nc) do tmp, i1, i2, j
+                    _recon_blocks!(tmps, M1, nc) do tmp, i1, i2, j
                         _crt_sub_block!(C, i1 - 1, j0 + j - 1, i2 - i1 + 1, view(eA, i1:i2), eB[j], cp, tmp, view(G, i1:i2, j, :))
                     end
                 end

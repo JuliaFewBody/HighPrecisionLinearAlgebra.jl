@@ -53,7 +53,7 @@ function _2m_join_ifma!(Gl, Gh, Hl, Hh, nc::Int, c::_Ifma2M)
 end
 
 "As `_gemm_2m!`: C = [Re, Im] (M × 2N) ± the complex product of A = [Re, Im] (M × 2K) and B = [Re, Im] (K × 2N)."
-_gemm_2m_ifma!(C::Matrix, A::Matrix, B::Matrix, sub::Bool) = _gemm_2m_ifma!(C, A, B, sub, Val(_WIDE_SIZES[_wide_size(_nbits(C))]))
+_gemm_2m_ifma!(C::Matrix, A::Matrix, B::Matrix, sub::Bool) = _gemm_2m_ifma!(C, A, B, sub, _wide_val(_nbits(C)))
 function _gemm_2m_ifma!(C::Matrix, A::Matrix, B::Matrix, sub::Bool, ::Val{D}) where {D}
     M = size(C, 1); N = size(C, 2) ÷ 2; K = size(B, 1); nt = _nthreads(); c = _ifma_2m(Val(D), K); w = c.w; nm = length(w.p)
     nT = cld(M, 16); wc = min(192, 6cld(N, 6)); nct = wc ÷ 6; nB = cld(wc, 16); km = _IFMA_KMAX[]; kc = _ifma_kc(K, km)
@@ -62,15 +62,13 @@ function _gemm_2m_ifma!(C::Matrix, A::Matrix, B::Matrix, sub::Bool, ::Val{D}) wh
     _with_work((nT + nB) * _work_size(16, 2K, nm) + 2nm * _work_size(6K * nct) + 4_work_size(16nT, wc, nm)) do work
         o = Ref(0); AT = [_take!(work, o, UInt64, 16, 2K, nm) for _ in 1:nT]; BT = [_take!(work, o, UInt64, 16, 2K, nm) for _ in 1:nB]
         Bp = [_take!(work, o, UInt64, 6K * nct) for _ in 1:nm, _ in 1:2]; Gl, Gh, Hl, Hh = (_take!(work, o, UInt64, 16nT, wc, nm) for _ in 1:4)
-        residues!(tiles, e, x, n) = (_wide_ifma_res!(tiles, e, x, n, 2K, w, bufs); n % 16 in 1:8 && fill!(view(tiles[cld(n, 16)], 9:16, :, :), 0);
+        residues!(tiles, e, x, n) = (_wide_residues!(tiles, e, x, n, 2K, 0, w, bufs); n % 16 in 1:8 && fill!(view(tiles[cld(n, 16)], 9:16, :, :), 0);
                                      _wide_parallel((_, r) -> for t in r; _2m_split_ifma!(tiles[t], K, c); end, 1:cld(n, 16), 1))
         _with_blas_threads(1) do
-            GC.@preserve A _row_scales!(eA, (i, k) -> _el(A, i, k), 1:M, 2K, 0)
-            residues!(AT, eA, _WideRows(A), M)
+            residues!(AT, eA, _Rows(A), M)
             for j0 in 0:wc:N-1
-                nc = min(wc, N - j0); x = _Wide2MCols(B, j0, K, N)
-                GC.@preserve B _row_scales!(eB, (j, k) -> _at(x, j, k), 1:nc, 2K, 0)
-                residues!(BT, eB, x, nc)
+                nc = min(wc, N - j0)
+                residues!(BT, eB, _Cols2M(B, j0, K, N), nc)
                 _wide_parallel(1:2nm*nct, 4) do _, r
                     for q in r; ms, jt = divrem(q - 1, nct) .+ 1; s, m = divrem(ms - 1, nm) .+ 1; _wide_ifma_pack!(Bp[m, s], BT, m, jt, nc, K, (s - 1) * K); end
                 end

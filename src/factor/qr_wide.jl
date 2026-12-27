@@ -42,7 +42,7 @@ function _wide_from_columns(c::AbstractVector{Int64}, F::Int, e::Int, ::Val{E}) 
 end
 
 "Householder QR of the panel A (m × n, n ≤ `_WIDE_QR_LEAF`) with its T; the layout of `_geqr2_team!`."
-_geqr2_wide!(A, Tm) = _geqr2_wide!(A, Tm, Val(_WIDE_SIZES[_wide_size(_nbits(A))]))
+_geqr2_wide!(A, Tm) = _geqr2_wide!(A, Tm, _wide_val(_nbits(A)))
 function _geqr2_wide!(A, Tm, ::Val{D}) where {D}
     m, n = size(A); T = eltype(A); E = D + 1; X = WideFloat{E}; ng = cld(m, 8); hD = Val(D)
     ec = zeros(Int, n); GC.@preserve A _wide_parallel((_, r) -> for j in r; ec[j] = _row_scale((c, i) -> _el(A, i, c), j, m, Val(T <: MultiFloat)); end, 1:n, max(1, 2048 ÷ m))

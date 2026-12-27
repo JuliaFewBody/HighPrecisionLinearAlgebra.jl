@@ -10,7 +10,7 @@
 abstract type _LazyArith end
 
 @inline _load_vec(::Type{V}, p::Ptr, ::Val{N}) where {V,N} = ntuple(k -> (@inline; vload(V, Ptr{eltype(V)}(p) + 64(k - 1))), Val(N))
-@inline _store_vec(p::Ptr, x::NTuple{N,V}) where {N,V} = (ntuple(k -> (@inline; vstore(x[k], Ptr{eltype(V)}(p) + 64(k - 1)); nothing), Val(N)); nothing)
+@inline _store_vec(p::Ptr, x::Tuple{V,Vararg{V,M}}) where {V,M} = (ntuple(k -> (@inline; vstore(x[k], Ptr{eltype(V)}(p) + 64(k - 1)); nothing), Val(M + 1)); nothing)
 @inline _load_acc(b, p) = _load_vec(_acc_type(b), p, Val(_nacc(b)))
 @inline _load_val(b, p) = _load_vec(_val_type(b), p, Val(_nval(b)))
 @inline _is_unit(b, x) = false

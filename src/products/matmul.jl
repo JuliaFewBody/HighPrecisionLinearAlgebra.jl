@@ -70,7 +70,12 @@ other element types use `gemm_ozaki!` for long inner products and `gemm_mt!` oth
 """
 function _gemm!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::AbstractMatrix{T}; sub::Bool=false) where {T}
     M, K = size(A); N = size(B, 2)
-    _gemm_ozaki(A, M, N, K) ? gemm_ozaki!(C, A, B; sub) : _crt_plain(() -> gemm_mt!(C, A, B; sub), C)
+    if _gemm_ozaki(A, M, N, K)
+        _late(gemm_ozaki!, _block(C), _block(A), _block(B); sub)
+    else
+        _crt_plain(() -> _late(gemm_mt!, _block(C), _block(A), _block(B); sub), C)
+    end
+    C
 end
 
 "Whether `_gemm!` multiplies an M×K block like A (BigFloat: at the precision of A) by a K×N block with `gemm_ozaki!`."
@@ -102,20 +107,36 @@ function _naive_rate(::Type{BigFloat}, bits)
     1 / (max(t, 40) * 1e-9)
 end
 
-function LinearAlgebra.mul!(C::StridedMatrix{T}, A::_HPMat{T}, B::_HPMat{T}, α::Number, β::Number) where {T<:_HPReal}
-    mode = _MATMUL[]
-    mode === :generic && return invoke(LinearAlgebra.mul!, Tuple{AbstractMatrix,AbstractVecOrMat,AbstractVecOrMat,Number,Number},
-                                       C, A, B, α, β)
-    M, K = size(A); K2, N = size(B)
-    K == K2 && size(C) == (M, N) || throw(DimensionMismatch(lazy"C $(size(C)) ≠ A $(size(A)) × B $(size(B))"))
-    !isempty(C) && (Base.mightalias(C, A) || Base.mightalias(C, B)) && throw(ArgumentError("output matrix must not be aliased with input matrix"))
-    _hp_mul!(C, A, B, α, β, mode === :auto ? matmul_method(T, M, N, K) : mode)
+"""
+The start of the methods of `mul!(C, A, B, α, β)`, B and C matrices or vectors. true: LinearAlgebra's method has done the work
+(`set_matmul!(:generic)`); false: the sizes are right, C shares no memory with A and B, and the work is still to do.
+"""
+function _mul_generic!(C, A, B, α, β)
+    if _MATMUL[] === :generic
+        Ts = C isa AbstractVector ? Tuple{AbstractVector,AbstractVecOrMat,AbstractVector,Number,Number} :
+             Tuple{AbstractMatrix,AbstractVecOrMat,AbstractVecOrMat,Number,Number}
+        _generic(LinearAlgebra.mul!, Ts, C, A, B, α, β)
+        return true
+    end
+    size(A, 2) == size(B, 1) && size(C, 1) == size(A, 1) && size(C, 2) == size(B, 2) ||
+        throw(DimensionMismatch(lazy"output of size $(size(C)) ≠ A $(size(A)) × B $(size(B))"))
+    !isempty(C) && (Base.mightalias(C, _stored(A)) || Base.mightalias(C, _stored(B))) &&
+        throw(ArgumentError("the output must not share memory with A or B"))
+    false
 end
+_stored(A) = A                      # the array with the elements of a structured matrix: products/structured.jl
 
-_hp_gemm!(C, A, B, sub, meth) = meth === :ozaki ? gemm_ozaki!(C, A, B; sub) : gemm_mt!(C, A, B; sub)
+function LinearAlgebra.mul!(C::StridedMatrix{T}, A::_HPMat{T}, B::_HPMat{T}, α::Number, β::Number) where {T<:_HPReal}
+    _mul_generic!(C, A, B, α, β) || _hp_mul!(C, A, B, α, β, _mul_method(T, C, A))
+    C
+end
+"The method of `mul!` for C = A B: as set, or by the time model."
+_mul_method(::Type{T}, C, A; kw...) where {T} = _MATMUL[] === :auto ? matmul_method(T, size(C)..., size(A, 2); kw...) : _MATMUL[]
 
-# MultiFloat: bits types, computed in place.
-function _hp_mul!(C::StridedMatrix{T}, A, B, α, β, meth) where {T<:MultiFloat}
+_hp_gemm!(C, A, B, sub, meth) = meth === :ozaki ? _late(gemm_ozaki!, C, A, B; sub) : gemm_mt!(C, A, B; sub)
+
+# MultiFloat and WideFloat: bits types, computed in place.
+function _hp_mul!(C::StridedMatrix{T}, A, B, α, β, meth) where {T}
     iszero(β) ? fill!(C, zero(T)) : isone(β) || (C .*= T(β))
     if isone(α) || α == -1
         _hp_gemm!(C, A, B, α == -1, meth)

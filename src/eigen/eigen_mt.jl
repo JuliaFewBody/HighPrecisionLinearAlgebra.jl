@@ -10,10 +10,6 @@
 # bit-identical. Q is formed column-parallel, and the tridiagonalization parallelizes its symv over rows and its
 # rank-2 update over columns.
 
-using GenericLinearAlgebra: GenericLinearAlgebra, EigenQ, SymmetricTridiagonalFactorization, symtri!
-
-using LinearAlgebra: SymTridiagonal, diag, givensAlgorithm
-
 const _MT_MIN_WORK = 20_000
 
 "Q B for the Householder Q of GenericLinearAlgebra, parallel over the columns of B (same expressions, bit-identical)."

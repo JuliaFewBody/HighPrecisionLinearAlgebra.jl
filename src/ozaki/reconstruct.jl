@@ -298,3 +298,22 @@ function _crt_recon_worker!(A, G, e, cp, tmp::_CrtTmp, next, j0, j1, Mr, c0, rl:
         end
     end
 end
+
+"""
+Run f(tmp, i1, i2, j) on the blocks of rows i1:i2 (at most `_CRT_RB` rows) of column j ∈ 1:nc of an M1 × nc block, in
+parallel; each task has its own scratch tmps[slot].
+"""
+function _recon_blocks!(f::F, tmps, M1::Int, nc::Int) where {F}
+    nrj = cld(M1, _CRT_RB); njobs = nc * nrj
+    next = Threads.Atomic{Int}(1)
+    @sync for slot in 1:min(length(tmps), njobs)
+        @_spawn begin
+            tmp = tmps[slot]
+            while (q = Threads.atomic_add!(next, 1)) <= njobs
+                j = (q - 1) ÷ nrj + 1; i1 = ((q - 1) % nrj) * _CRT_RB + 1
+                f(tmp, i1, min(i1 + _CRT_RB - 1, M1), j)
+            end
+        end
+    end
+    nothing
+end

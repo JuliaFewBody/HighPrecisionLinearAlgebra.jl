@@ -45,7 +45,7 @@ function sparse_solve(F::SparseSolver, V::AbstractMatrix, B::AbstractArray)
     size(B) == (F.n, F.nrhs, np) || (F.nrhs == 1 && size(B) == (F.n, np)) || throw(DimensionMismatch("right-hand sides of size $(size(B)) do not fit"))
     X = similar(B, T); b = _lazy_arith(T)
     b === nothing && throw(ArgumentError("sparse_solve needs Float64x2 to Float64x4, WideFloat or complex numbers of these types, not $T"))
-    isempty(X) || _ifma_call(_solve_lazy!, b, reshape(X, F.n, F.nrhs, np), F, V, reshape(B, F.n * F.nrhs, np))
+    isempty(X) || _late(_solve_lazy!, b, reshape(X, F.n, F.nrhs, np), F, V, reshape(B, F.n * F.nrhs, np))
     X
 end
 sparse_solve(F::SparseSolver, v::AbstractVector, b::AbstractVector) = vec(sparse_solve(F, reshape(v, :, 1), reshape(b, :, 1)))

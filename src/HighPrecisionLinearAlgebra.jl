@@ -19,11 +19,12 @@ Ogita–Aishima iterations. Extended-precision inner loops use in-place MPFR ope
 - In-place MPFR operations: `mpfr_add!`, `mpfr_mul!`, `mpfr_fma!`, …
 """
 module HighPrecisionLinearAlgebra
-using Printf
-
+using GenericLinearAlgebra: GenericLinearAlgebra, EigenQ, SymmetricTridiagonalFactorization, symtri!
 using LinearAlgebra
-using MultiFloats
+using LinearAlgebra: givensAlgorithm
 using Mmap
+using MultiFloats
+using Printf
 using Serialization
 using Serialization: AbstractSerializer
 using SIMD: Vec, vload, vstore, vifelse, shufflevector

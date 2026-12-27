@@ -11,9 +11,13 @@ concurrency:
   cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
 jobs:
   test:
-    name: Minimum supported Julia - Ubuntu
+    name: Julia ${{ matrix.version }} - Ubuntu
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['min', '1'] # the oldest supported Julia and the newest release: LLVM differs, and with it what can be compiled
+    timeout-minutes: 60
     permissions:
       actions: write
       contents: read
@@ -21,7 +25,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
         with:
-          version: 'min'
+          version: ${{ matrix.version }}
       - uses: julia-actions/cache@v3
       - uses: julia-actions/julia-buildpkg@v1
-      - uses: julia-actions/julia-runtest@v1
+      - uses: julia-actions/julia-runtest@v1 # one process per test file, four at a time (test/runtests.jl)
+        with:
+          coverage: false # nobody reads it, and it doubles the time

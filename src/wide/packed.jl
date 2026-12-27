@@ -87,20 +87,11 @@ end
     q = quote; Base.@_inline_meta; end; w = Any[]
     for b in 0:8:N-1
         if N - b >= 8
-            v = Symbol(:v, b); push!(q.args, :($v = _transposed8(($([:(vload(_WU, p + st * $l + $(8b))) for l in 0:7]...),))))
+            v = Symbol(:v, b); push!(q.args, :($v = _transpose8(($([:(vload(_WU, p + st * $l + $(8b))) for l in 0:7]...),))))
             append!(w, [:($v[$k]) for k in 1:8])
         else
             append!(w, [:(_WU(($([:(unsafe_load(p + st * $l, $(b + k))) for l in 0:7]...),))) for k in 1:N-b])
         end
     end
     push!(q.args, Expr(:tuple, w...)); q
-end
-@inline function _transposed8(a::NTuple{8,_WU})
-    lo = Val((0, 8, 2, 10, 4, 12, 6, 14)); hi = Val((1, 9, 3, 11, 5, 13, 7, 15))
-    b = ntuple(k -> (@inline; j = 2((k - 1) >> 1); shufflevector(a[j+1], a[j+2], isodd(k) ? lo : hi)), Val(8))
-    lo2 = Val((0, 1, 8, 9, 4, 5, 12, 13)); hi2 = Val((2, 3, 10, 11, 6, 7, 14, 15))
-    c = (shufflevector(b[1], b[3], lo2), shufflevector(b[2], b[4], lo2), shufflevector(b[1], b[3], hi2), shufflevector(b[2], b[4], hi2),
-         shufflevector(b[5], b[7], lo2), shufflevector(b[6], b[8], lo2), shufflevector(b[5], b[7], hi2), shufflevector(b[6], b[8], hi2))
-    lo4 = Val((0, 1, 2, 3, 8, 9, 10, 11)); hi4 = Val((4, 5, 6, 7, 12, 13, 14, 15))
-    ntuple(k -> (@inline; k <= 4 ? shufflevector(c[k], c[k+4], lo4) : shufflevector(c[k-4], c[k], hi4)), Val(8))
 end

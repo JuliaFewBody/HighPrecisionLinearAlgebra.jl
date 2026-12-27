@@ -292,7 +292,7 @@ function eigen_refine(A::AbstractMatrix{T}, B::Union{Nothing,AbstractMatrix{T}}=
             top || return (λ, X, (iters=iters, clusters=ncl, corr=corr))      # not finished: the outermost call starts again
             verbose && println("  more than $_EIG_MAX_NESTED nested problems: start again from the direct method")
             count[] = typemin(Int)                                            # only once
-            λ, X, info = eigen_refine(A, B; X0=_eigen_start(A, B), maxit, verbose, depth, nested=count)
+            λ, X, info = eigen_refine(A, B; X0=_late(_eigen_start, A, B), maxit, verbose, depth, nested=count)
             return (λ, X, (iters=it + info.iters, clusters=max(ncl, info.clusters), corr=info.corr))
         end
         verbose && @printf("  iteration %d: max|E| = %.2e, ‖R‖ = %.2e, δ = %.2e, clusters %d\n", it, corr, nR, δ, length(cl))
@@ -758,12 +758,12 @@ function svd_refine(A::AbstractMatrix{T}; maxit::Int=30, verbose::Bool=false, de
         return U2, σ2, V2, info2
     end
     if m > n
-        F = fresh(A); Tm = qr_ozaki!(F)
+        F = fresh(A); Tm = _late(qr_ozaki!, F)::Matrix{T}
         UR, σ2, V2, info2 = svd_refine(_triu_copy(view(F, 1:n, 1:n)); maxit, verbose, depth)
         Uf = _zeros_like(A, m, n)
         for j in 1:n, i in 1:n; Uf[i, j] = UR[i, j]; end
         Uf = fresh(Uf)
-        qr_mulQ!(Uf, F, Tm)
+        _late(qr_mulQ!, Uf, F, Tm)
         return Uf, σ2, V2, info2
     end
     # (Names assigned once where a threaded closure captures them: σ assigned in the branches above and U, V reassigned
@@ -890,6 +890,7 @@ end
 # Before, the refined path (n ≥ 16) kept the elements' precision and the direct path did not (review 2026-12-12, risk 1).
 # The package's refinements (`eigen_refine`, `svd_refine`, …) compute at the elements' precision. Exceptions, at the
 # current `precision(BigFloat)` as GenericLinearAlgebra: `eigen_mt`, `eigen_proj`, `xtHx_mt` and `inv_ozaki`.
+const _RefineInfo = @NamedTuple{iters::Int, clusters::Int, corr::Float64}
 const _HPSymEig{T} = Union{Symmetric{T,<:StridedMatrix{T}},Hermitian{T,<:StridedMatrix{T}}}
 _refine_vals_min(::Type{T}) where {T} = T <: MultiFloat{Float64,2} ? 300 : T === BigFloat ? 50 : 100
 
@@ -902,8 +903,8 @@ function LinearAlgebra.eigvals!(A::_HPSymEig{T}; sortby::Union{Function,Nothing}
                                 kws...) where {T<:_HPReal}
     if _MATMUL[] === :generic || size(A, 1) < _refine_vals_min(T) || !isempty(kws)
         S = Symmetric(parent(A), A.uplo == 'U' ? :U : :L)
-        return invoke(LinearAlgebra.eigvals!, Tuple{Symmetric{R,M} where {R<:Real,M<:AbstractMatrix{<:R}}}, S; kws...,
-                      (sortby === nothing ? (;) : (; sortby))...)
+        return _generic(LinearAlgebra.eigvals!, Tuple{Symmetric{R,M} where {R<:Real,M<:AbstractMatrix{<:R}}}, S; kws...,
+                        (sortby === nothing ? (;) : (; sortby))...)::Vector{T}
     end
     first(_eigen_la(A, sortby, kws))
 end
@@ -922,9 +923,9 @@ _round_tri!(P::AbstractMatrix{BigFloat}, uplo::Char) = (_fresh_tri!(P, uplo != '
 function _eigen_la(A::_HPSymEig{T}, sortby, kws) where {T}
     T === BigFloat && _round_tri!(parent(A), A.uplo)             # the current precision (comment above)
     n = size(A, 1); S = Symmetric(parent(A), A.uplo == 'U' ? :U : :L)
-    direct() = (F = eigen_mt(S; kws..., (sortby === nothing ? (;) : (; sortby))...); (F.values, F.vectors))
+    direct() = (F = _late(eigen_mt, S; kws..., (sortby === nothing ? (;) : (; sortby))...); (F.values::Vector{T}, F.vectors::Matrix{T}))
     (_MATMUL[] === :generic || n < _LA_LU_MIN || !isempty(kws)) && return direct()
-    λ, X, info = eigen_refine(Matrix(S))
+    λ, X, info = _late(eigen_refine, Matrix(S))::Tuple{Vector{T},Matrix{T},_RefineInfo}
     info.iters < 30 || info.corr <= 64 * n * _eps_of(X) || return direct()
     p = sortby === nothing ? sortperm(λ) : sortperm(λ; by=sortby)
     λ[p], X[:, p]
@@ -955,7 +956,7 @@ function _eigen_gen_la(A::Matrix{T}, B::Matrix{T}, sortby) where {T}
     LinearAlgebra.checksquare(B) == n || throw(DimensionMismatch("A is $n×$n, B is $(size(B, 1))×$(size(B, 2))"))
     T === BigFloat && (_ldiv_fresh!(A); _ldiv_fresh!(B))         # new arrays here: the current precision
     n == 0 && return (T[], zeros(T, 0, 0))
-    λ, X, info = eigen_refine(A, B)
+    λ, X, info = _late(eigen_refine, A, B)::Tuple{Vector{T},Matrix{T},_RefineInfo}
     info.iters < 30 || info.corr <= 64 * n * _eps_of(X) || throw(ArgumentError(
         "eigen(A, B): the refinement from Float64 did not converge (last correction $(info.corr))"))
     p = sortby === nothing ? sortperm(λ) : sortperm(λ; by=sortby)
@@ -966,12 +967,13 @@ function LinearAlgebra.svd!(A::StridedMatrix{T}; full::Bool=false, alg=nothing, 
                             kws...) where {T<:_HPReal}
     T === BigFloat && _ldiv_fresh!(A)                            # the current precision (comment above)
     m, n = size(A)
+    direct() = _generic(LinearAlgebra.svd!, Tuple{StridedMatrix}, A; full, atol, rtol, kws...)::LinearAlgebra.SVD{T,T,Matrix{T},Vector{T}}
     if _MATMUL[] === :generic || min(m, n) < _LA_LU_MIN || full || !iszero(atol) || !iszero(rtol) || !isempty(kws)
-        return invoke(LinearAlgebra.svd!, Tuple{StridedMatrix}, A; full, atol, rtol, kws...)
+        return direct()
     end
-    U, σ, V, info = svd_refine(A)
+    U, σ, V, info = _late(svd_refine, A)::Tuple{Matrix{T},Vector{T},Matrix{T},_RefineInfo}
     if !(info.iters < 30 || info.corr <= 64 * max(m, n) * _eps_of(U))
-        return invoke(LinearAlgebra.svd!, Tuple{StridedMatrix}, A; full, atol, rtol, kws...)
+        return direct()
     end
     p = sortperm(σ; rev=true)
     LinearAlgebra.SVD(U[:, p], σ[p], permutedims(V[:, p]))
@@ -979,7 +981,7 @@ end
 
 function LinearAlgebra.svdvals!(A::StridedMatrix{T}; kws...) where {T<:_HPReal}
     (_MATMUL[] === :generic || min(size(A)...) < _refine_vals_min(T) || !isempty(kws)) &&
-        return invoke(LinearAlgebra.svdvals!, Tuple{StridedMatrix}, A; kws...)
+        return _generic(LinearAlgebra.svdvals!, Tuple{StridedMatrix}, A; kws...)::Vector{T}
     svd!(A).S
 end
 
@@ -1155,7 +1157,7 @@ function LinearAlgebra.eigen!(A::StridedMatrix{T}; permute::Bool=true, scale::Bo
     n == 0 && return LinearAlgebra.Eigen(T[], zeros(T, 0, 0))
     LinearAlgebra.issymmetric(A) && return LinearAlgebra.eigen!(Symmetric(A); sortby)
     T === BigFloat && _ldiv_fresh!(A)
-    λ, V = _eigen_general(Matrix(A))
+    λ, V = _late(_eigen_general, Matrix(A))::Union{Tuple{Vector{T},Matrix{T}},Tuple{Vector{Complex{T}},Matrix{Complex{T}}}}
     if sortby !== nothing
         p = sortperm(λ; by=sortby); λ = λ[p]; V = V[:, p]
     end

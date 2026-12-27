@@ -354,11 +354,11 @@ function lu_ozaki!(A::AbstractMatrix{T}; leaf::Int=16, method::Symbol=:auto, nb:
     if ((method === :left && _lu_left_ok(A)) || (method === :auto && k >= _LU_LEFT_MIN && _lu_left_ok(A) && _lu_rows_close(A))) &&
        _allfinite(A)
         k == 0 && return ipiv, 0
-        return ipiv, (nb > 0 ? _lu_left_sme!(A, ipiv; nb, times) : _lu_left_sme!(A, ipiv; times))
+        return ipiv, (nb > 0 ? _late(_lu_left_sme!, A, ipiv; nb, times) : _late(_lu_left_sme!, A, ipiv; times))
     end
     k == 0 && return ipiv, 0
     info = method !== :recursive && _wide_lu(A, k) && _lu_rows_close(A) && _allfinite(A) &&
-           _lu_left_wide!(n > k ? view(A, :, 1:k) : A, ipiv; nb=nb > 0 ? nb : _WIDE_LU_NB[], times) ? 0 : _lu_rec!(A, 1, k, ipiv, leaf)
+           _late(_lu_left_wide!, _block(n > k ? view(A, :, 1:k) : A), ipiv; nb=nb > 0 ? nb : _WIDE_LU_NB[], times)::Bool ? 0 : _late(_lu_rec!, _block(A), 1, k, ipiv, leaf)::Int
     if n > k                                        # wide: swaps and L⁻¹ on the remaining columns
         _swaprows!(A, ipiv, 1:k, k+1:n)
         trsm_lower_unit!(view(A, 1:k, k+1:n), view(A, 1:k, 1:k); drops=true)
@@ -547,7 +547,7 @@ function trsm_lower_unit!(B::AbstractMatrix{T}, L::AbstractMatrix{T}; leaf::Int=
     n = _trsm_check(B, L, leaf)
     n == 0 && return B
     !drops && _wide_tri(B) && (_trsm_rec!(B, _Triangle(L, false, true), 1, n, _WIDE_LEAF[]); return B)
-    _trsm_res_use(B, n) && !(drops && _trsm_res_drops(B, false)) && return _trsm_res!(B, L, false, leaf)     # many columns: residue form (trsm_res.jl)
+    _trsm_res_use(B, n) && !(drops && _trsm_res_drops(B, false)) && return _late(_trsm_res!, B, L, false, leaf)     # many columns: residue form (trsm_res.jl)
     if n <= leaf
         f = cols -> _fwd_unit!(B, L, cols)
         _nthreads() == 1 || n * n * size(B, 2) < _MIN_WORK ? f(axes(B, 2)) : _foreach_chunk(f, axes(B, 2))
@@ -597,7 +597,7 @@ function _trsm_upper!(B::AbstractMatrix{T}, U::AbstractMatrix{T}, leaf::Int) whe
     n = size(U, 1)
     n == 0 && return B
     _wide_tri(B) && (_trsm_rec!(view(B, n:-1:1, :), _Triangle(U, true, false), 1, n, _WIDE_LEAF[]); return B)
-    _trsm_res_use(B, n) && return _trsm_res!(B, U, true, leaf)      # many columns: residue form (trsm_res.jl)
+    _trsm_res_use(B, n) && return _late(_trsm_res!, B, U, true, leaf)      # many columns: residue form (trsm_res.jl)
     if n <= leaf
         f = cols -> _bwd_upper!(B, U, cols)
         _nthreads() == 1 || n * n * size(B, 2) < _MIN_WORK ? f(axes(B, 2)) : _foreach_chunk(f, axes(B, 2))

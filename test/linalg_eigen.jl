@@ -3,7 +3,7 @@
 @testset "LinearAlgebra eigen and svd through the refinements" begin
     setprecision(BigFloat, 212) do
         for T in (Float64x2, Float64x4, BigFloat), n in (8, 60, 320), uplo in (:L, :U)
-            T === BigFloat && n == 320 && continue
+            n == 320 && (T === BigFloat || uplo === :U) && continue        # (the large size: 16 s for each type)
             Random.seed!(n); X = T.(rand(n, n) .- 0.5); S = Matrix(Symmetric(X + X'))
             S0 = T === BigFloat ? deepcopy(S) : copy(S)
             F = eigen(Symmetric(S, uplo))

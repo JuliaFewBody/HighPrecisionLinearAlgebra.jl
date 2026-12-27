@@ -201,7 +201,7 @@ eliminate(S::SparseElimination, p::AbstractVector) = vec(eliminate(S, reshape(p,
 function eliminate!(R::AbstractMatrix{T}, S::SparseElimination, P::AbstractMatrix) where {T}
     _check_points(S, P); size(R) == (S.nres, size(P, 2)) || throw(DimensionMismatch("the results need $(S.nres) × $(size(P, 2)) entries"))
     b = _lazy_arith(T)
-    b === nothing ? _eliminate_plain!(R, S, P) : isempty(P) ? _eliminate_plain!(R, S, P) : _ifma_call(_eliminate_lazy!, b, R, S, P)
+    b === nothing ? _eliminate_plain!(R, S, P) : isempty(P) ? _eliminate_plain!(R, S, P) : _late(_eliminate_lazy!, b, R, S, P)
     R
 end
 _check_points(S, P) = (Base.require_one_based_indexing(P); size(P, 1) >= S.npar || throw(DimensionMismatch("$(S.npar) parameters are needed, not $(size(P, 1))")); nothing)
@@ -243,7 +243,7 @@ is false if a pivot was zero modulo this prime; the results of this column are t
 function eliminate_mod(S::SparseElimination, P::AbstractMatrix{<:Integer}, primes::AbstractVector{<:Integer})
     _check_points(S, P); length(primes) == size(P, 2) || throw(DimensionMismatch("$(size(P, 2)) points, but $(length(primes)) primes"))
     p = UInt64.(primes); R = Matrix{UInt64}(undef, S.nres, length(p)); ok = fill(false, length(p))
-    isempty(p) || _ifma_call(_eliminate_mod!, _ifma_ok() ? _LazyMod{true} : _LazyMod{false}, R, ok, S, P, p)
+    isempty(p) || _late(_eliminate_mod!, _ifma_ok() ? _LazyMod{true} : _LazyMod{false}, R, ok, S, P, p)
     R, ok
 end
 function _eliminate_mod!(::Type{B}, R, ok, S, P, p) where {B<:_LazyMod}

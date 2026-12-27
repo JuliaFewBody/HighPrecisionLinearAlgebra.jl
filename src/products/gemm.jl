@@ -5,25 +5,6 @@
 # the integer sums are exact and the result is rounded once.
 
 """
-Run f(tmp, i1, i2, j) on the blocks of rows i1:i2 (at most `_CRT_RB` rows) of column j ∈ 1:nc of an M1 × nc block, in
-parallel; each task has its own scratch tmps[slot].
-"""
-function _recon_blocks!(f::F, tmps, M1::Int, nc::Int) where {F}
-    nrj = cld(M1, _CRT_RB); njobs = nc * nrj
-    next = Threads.Atomic{Int}(1)
-    @sync for slot in 1:min(length(tmps), njobs)
-        @_spawn begin
-            tmp = tmps[slot]
-            while (q = Threads.atomic_add!(next, 1)) <= njobs
-                j = (q - 1) ÷ nrj + 1; i1 = ((q - 1) % nrj) * _CRT_RB + 1
-                f(tmp, i1, min(i1 + _CRT_RB - 1, M1), j)
-            end
-        end
-    end
-    nothing
-end
-
-"""
 Whether every element of A is finite and, for BigFloat and WideFloat, has an exponent within ±2^24 (`_isfin`), threaded for large arrays
 (2026-12-12 review: the Ozaki paths treated NaN and ±Inf as 0, BigFloat exponents far below as 0, and wrote exponents
 beyond MPFR's range; such inputs now go to `gemm_mt!`, which computes as the generic product does).
@@ -88,25 +69,48 @@ for the SME products.
 """
 function gemm_ozaki!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::AbstractMatrix{T};
                      sub::Bool=false, wc::Int=256, backend::Symbol=:auto, times=nothing) where {T<:Union{BigFloat,MultiFloat}}
-    _bf_outer(C) && return _bf_entry(() -> gemm_ozaki!(C, A, B; sub, wc, backend, times), C)
-    M1, K = size(A); K2, N = size(B)
-    K == K2 && size(C) == (M1, N) || throw(DimensionMismatch("C $(size(C)) ≠ A $(size(A)) × B $(size(B))"))
-    _check_alias(C, A, B); _check_dense_out(C)
+    _gemm_ozaki_any!(_Factors(C, A, B), sub, wc, backend, times)
+    C
+end
+
+"""
+The matrices of a product C ± A B, of any types. Matrices, views and transposes in the places of C, A and B make many combinations. The functions
+that take this struct are compiled once for all of them, and call those that read A or B or write C (compiled for each type alone) by `_late`.
+"""
+struct _Factors; C::AbstractMatrix; A::AbstractMatrix; B::AbstractMatrix; end
+
+function _gemm_ozaki_any!(X0::_Factors, sub::Bool, wc::Int, backend::Symbol, times)
+    C0 = X0.C; A0 = X0.A; B0 = X0.B
+    _bf_outer(C0) && return _bf_entry(() -> _gemm_ozaki_any!(X0, sub, wc, backend, times), C0)
+    M1, K = size(A0)::Tuple{Int,Int}; K2, N = size(B0)::Tuple{Int,Int}
+    K == K2 && size(C0) == (M1, N) || throw(DimensionMismatch("C $(size(C0)) ≠ A $(size(A0)) × B $(size(B0))"))
+    _check_alias(C0, A0, B0); _check_dense_out(C0)
     wc > 0 || throw(ArgumentError("wc = $wc: the column block must be positive"))
-    (M1 == 0 || N == 0 || K == 0) && return _crt_init!(C)
-    _allfinite(A) && _allfinite(B) || return _crt_plain(() -> gemm_mt!(C, A, B; sub), C)
+    (M1 == 0 || N == 0 || K == 0) && return _late(_crt_init!, C0)
+    X = _Factors(_block(C0), _block(A0), _block(B0)); (; C, A, B) = X
+    plain(f, args...; kw...) = _crt_plain(() -> _late(f, args...; kw...), C)        # paths that add into C
+    _late(_allfinite, A)::Bool && _late(_allfinite, B)::Bool || return plain(gemm_mt!, C, A, B; sub)
     backend === :auto && (backend = _auto_backend(); backend === :sme && K >= 2^22 && (backend = :blas))   # SME: K < 2^22
-    backend === :sme && (has_sme() || throw(ArgumentError("SME residue products are not available (see has_sme)")))
-    backend === :sme && return _gemm_ozaki_sme!(C, A, B, sub, wc, times)
-    backend === :ifma && (_ifma_ok() || throw(ArgumentError("IFMA residue products are not available (see has_ifma)")))
-    backend === :ifma && _wide_ifma_gemm(C, A, B, size(A, 2)) && return _crt_plain(() -> _ifma_call(_gemm_wide_ifma!, C, A, B, sub, wc, times), C)
-    backend === :ifma && return _crt_plain(() -> _gemm_ozaki_ifma!(C, A, B, sub, wc, times), C)
-    backend === :int8_mixed && return _crt_plain(() -> _gemm_ozaki_int8!(C, A, B, sub, wc, times, Val(:cpu); mixed=true), C)
-    backend in (:int8, :int8_cuda) &&
-        return _crt_plain(() -> _gemm_ozaki_int8!(C, A, B, sub, wc, times, Val(backend === :int8 ? :cpu : :cuda)), C)
-    backend === :blas || throw(ArgumentError("unknown backend $backend"))
-    bits = _nbits(C)
-    _wide_gemm(C, bits) && return _gemm_ozaki_wide!(C, A, B, sub, wc, times)
+    if backend === :sme
+        has_sme() || throw(ArgumentError("SME residue products are not available (see has_sme)"))
+        _late(_gemm_ozaki_sme!, C, A, B, sub, wc, times)
+    elseif backend === :ifma
+        _ifma_ok() || throw(ArgumentError("IFMA residue products are not available (see has_ifma)"))
+        plain(_wide_ifma_gemm(C, A, B, K) ? _gemm_wide_ifma! : _gemm_ozaki_ifma!, C, A, B, sub, wc, times)
+    elseif backend in (:int8, :int8_mixed, :int8_cuda)
+        plain(_gemm_ozaki_int8!, C, A, B, sub, wc, times, Val(backend === :int8_cuda ? :cuda : :cpu); mixed=backend === :int8_mixed || _INT8_MIXED[])
+    elseif backend === :blas
+        bits = _late(_nbits, C)::Int
+        _wide_gemm(C, bits) ? _late(_gemm_ozaki_wide!, X, sub, wc, times, _wide_val(bits)) : _late(_gemm_ozaki_blas!, C, A, B, sub, wc, times)
+    else
+        throw(ArgumentError("unknown backend $backend"))
+    end
+    nothing
+end
+
+"`gemm_ozaki!` with dgemm products and the reconstruction of ozaki/reconstruct.jl."
+function _gemm_ozaki_blas!(C, A, B, sub::Bool, wc::Int, times)
+    M1, K = size(A); N = size(B, 2); bits = _nbits(C)
     cp, offA, offB = _crt_offsets(_input_bits(A, B, bits, K), K); nm = length(cp.p); nt = _nthreads()
     rts = [_ResTmp(cp, K) for _ in 1:nt]; tmps = [_CrtTmp(cp, bits) for _ in 1:nt]
     wc = min(wc, N)
@@ -436,7 +440,7 @@ function gemm_ozaki1!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::AbstractMat
     if backend === :sme
         has_sme() || throw(ArgumentError("SME products are not available (see has_sme)"))
         sp = _SliceParams(bits, K; β=16, exact)
-        return _gemm_ozaki1_sme!(C, A, B, sub, wc, sp, times)
+        return _late(_gemm_ozaki1_sme!, C, A, B, sub, wc, sp, times)
     end
     backend === :blas || throw(ArgumentError("unknown backend $backend"))
     sp = _SliceParams(bits, K; exact); s = sp.s; nd = sp.dmax - 1
@@ -546,34 +550,33 @@ function gemm_mt!(C::AbstractMatrix{T}, A::AbstractMatrix{T}, B::AbstractMatrix{
     _check_dense_out(C)
     nt = _nthreads()
     if nt == 1 || M1 * N * K < _MIN_WORK
-        _gemm_cols!(C, A, B, 1:N, sub)
-    elseif N >= nt
-        _foreach_chunk(cols -> _gemm_cols!(C, A, B, cols, sub), 1:N)
-    elseif M1 >= 4nt
-        _foreach_chunk(rows -> _gemm_cols!(view(C, rows, :), view(A, rows, :), B, 1:N, sub), 1:M1)
+        _gemm_part!(C, A, B, 1:M1, 1:K, 1:N, sub)
+    elseif N >= nt || M1 >= 4nt
+        _foreach_chunk(r -> N >= nt ? _gemm_part!(C, A, B, 1:M1, 1:K, r, sub) : _gemm_part!(C, A, B, r, 1:K, 1:N, sub), 1:(N >= nt ? N : M1))
     else
         parts = collect(Iterators.partition(1:K, cld(K, nt)))
         Ps = [_zeros_like(C, M1, N) for _ in parts]
         @sync for (q, ks) in enumerate(parts)
-            @_spawn _gemm_cols!(Ps[q], view(A, :, ks), view(B, ks, :), 1:N, false)
+            @_spawn _late(_gemm_part!, Ps[q], A, B, 1:M1, ks, 1:N, false)
         end
         for P in Ps; _addto!(C, P, sub); end
     end
     C
 end
 
-function _gemm_cols!(C, A, B, cols, sub)
-    @inbounds for j in cols, k in axes(A, 2)
+"The terms k in `ks` of the elements (i, j), i in `is` and j in `js`, of C ± A B."
+function _gemm_part!(C, A, B, is, ks, js, sub)
+    @inbounds for j in js, k in ks
         b = sub ? -B[k, j] : B[k, j]
-        for i in axes(A, 1); C[i, j] += A[i, k] * b; end
+        for i in is; C[i, j] += A[i, k] * b; end
     end
 end
 
-function _gemm_cols!(C::AbstractMatrix{BigFloat}, A::AbstractMatrix{BigFloat}, B::AbstractMatrix{BigFloat}, cols, sub)
+function _gemm_part!(C::AbstractMatrix{BigFloat}, A::AbstractMatrix{BigFloat}, B::AbstractMatrix{BigFloat}, is, ks, js, sub)
     nb = BigFloat(; precision=_prec(C))
-    @inbounds for j in cols, k in axes(A, 2)
+    @inbounds for j in js, k in ks
         sub ? mpfr_neg!(nb, B[k, j]) : mpfr_set!(nb, B[k, j])
-        for i in axes(A, 1); c = C[i, j]; mpfr_fma!(c, A[i, k], nb, c); end
+        for i in is; c = C[i, j]; mpfr_fma!(c, A[i, k], nb, c); end
     end
 end
 
@@ -620,7 +623,7 @@ function gemm_ozaki_batch!(Cs::AbstractVector{<:AbstractMatrix{T}}, As::Abstract
     # one column block per product (G for M1 × N per prime, two buffers); larger products gain little from overlapping
     if be === :sme && has_sme() && n > 1 && uniform && M1 * N <= 1 << 20 && 0 < K < 2^22 && M1 > 0 && N > 0 && same &&
        all(_allfinite, As) && all(_allfinite, Bs)
-        return _gemm_ozaki_sme_batch!(Cs, As, Bs, sub, times)
+        return _late(_gemm_ozaki_sme_batch!, Cs, As, Bs, sub, times)
     end
     be in (:sme, :int8) || times !== nothing || return _gemm_each!(Cs, As, Bs; sub, backend=be)
     for i in 1:n

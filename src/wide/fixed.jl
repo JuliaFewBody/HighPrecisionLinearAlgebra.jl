@@ -222,16 +222,20 @@ end
     nothing
 end
 
-"8 × 8 transpose, distances between columns in bytes."
-@inline function _transpose8!(dst::Ptr{Float64}, ds::Int, src::Ptr{Float64}, ss::Int)
-    a = ntuple(k -> (@inline; vload(_WF, src + ss * (k - 1))), Val(8))
+"Transpose of 8 × 8 numbers given by columns."
+@inline function _transpose8(a::NTuple{8,Vec{8,T}}) where {T}
     lo = Val((0, 8, 2, 10, 4, 12, 6, 14)); hi = Val((1, 9, 3, 11, 5, 13, 7, 15))
     b = ntuple(k -> (@inline; j = 2((k - 1) >> 1); shufflevector(a[j+1], a[j+2], isodd(k) ? lo : hi)), Val(8))
     lo2 = Val((0, 1, 8, 9, 4, 5, 12, 13)); hi2 = Val((2, 3, 10, 11, 6, 7, 14, 15))
     c = (shufflevector(b[1], b[3], lo2), shufflevector(b[2], b[4], lo2), shufflevector(b[1], b[3], hi2), shufflevector(b[2], b[4], hi2),
          shufflevector(b[5], b[7], lo2), shufflevector(b[6], b[8], lo2), shufflevector(b[5], b[7], hi2), shufflevector(b[6], b[8], hi2))
     lo4 = Val((0, 1, 2, 3, 8, 9, 10, 11)); hi4 = Val((4, 5, 6, 7, 12, 13, 14, 15))
-    ntuple(k -> (@inline; vstore(k <= 4 ? shufflevector(c[k], c[k+4], lo4) : shufflevector(c[k-4], c[k], hi4), dst + ds * (k - 1)); nothing), Val(8))
+    ntuple(k -> (@inline; k <= 4 ? shufflevector(c[k], c[k+4], lo4) : shufflevector(c[k-4], c[k], hi4)), Val(8))
+end
+"In memory, distances between columns in bytes."
+@inline function _transpose8!(dst::Ptr{Float64}, ds::Int, src::Ptr{Float64}, ss::Int)
+    b = _transpose8(ntuple(k -> (@inline; vload(_WF, src + ss * (k - 1))), Val(8)))
+    ntuple(k -> (@inline; vstore(b[k], dst + ds * (k - 1)); nothing), Val(8))
     nothing
 end
 
@@ -264,6 +268,7 @@ end
 "Digits (`WideFloat{D}`) used inside for numbers of `bits` bits: few sizes, so that they can be compiled with the package."
 const _WIDE_SIZES = (6, 8, 11, 16, 21)
 _wide_size(bits::Int) = findfirst(D -> WideFloats.BITS * (D - 1) + 1 >= bits, _WIDE_SIZES)
+_wide_val(bits::Int) = Val(_WIDE_SIZES[_wide_size(bits)])
 # Float64x2 is as fast with its own arithmetic
 const _WideElem = Union{BigFloat,WideFloat,MultiFloat{Float64,3},MultiFloat{Float64,4}}
 

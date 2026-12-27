@@ -301,6 +301,12 @@ end
 "Whether `gemm_ozaki!` chooses the primes by the bits the inputs use (tests and benchmarks switch it off to compare)."
 const _DATA_BITS = Ref(true)
 
+"The vectors of a factor of a product, x(i, k): the rows of A, or the columns of A after column j0."
+struct _Rows{X}; A::X; _Rows(A::AbstractMatrix) = new{typeof(A)}(A); end      # (the default constructor is ambiguous with MultiFloats')
+struct _Cols{X}; A::X; j0::Int; end
+@inline _at(r::_Rows, i, k) = _el(r.A, i, k)
+@inline _at(r::_Cols, i, k) = _el(r.A, k, r.j0 + i)
+
 """
 Input bits (ba, bb) of A and of B: `bits` (those of C), or fewer for a factor whose entries are all exact with at least
 24 bits fewer (`_needed_bits`; about 1.5 primes fewer each). The scan stops at the first row that needs more, so inputs
@@ -310,10 +316,8 @@ at M = 2000). `_crt_offsets` turns (ba, bb) into the primes and the raise of eac
 function _input_bits(A::AbstractMatrix, B::AbstractMatrix, bits::Int, K::Int; threaded::Bool=true)
     (_DATA_BITS[] && !isempty(A) && !isempty(B)) || return (bits, bits)
     lk = ceil(Int, log2(nextpow(2, max(K, 2)))); cap = bits + lk + 8 - 24     # B of `_CrtParams`, less 24 bits
-    v = Val(first(A) isa MultiFloat)
-    na = _needed_bits((i, k) -> _el(A, i, k), size(A, 1), K, v, cap; threaded)
-    nb = _needed_bits((j, k) -> _el(B, k, j), size(B, 2), K, v, cap; threaded)
-    (na < cap ? max(1, na - lk - 8) : bits, nb < cap ? max(1, nb - lk - 8) : bits)
+    needed(x, n) = (b = _needed_bits((i, k) -> _at(x, i, k), n, K, Val(_at(x, 1, 1) isa MultiFloat), cap; threaded); b < cap ? max(1, b - lk - 8) : bits)
+    (needed(_Rows(A), size(A, 1)), needed(_Cols(B, 0), size(B, 2)))
 end
 
 """

@@ -76,7 +76,7 @@ function _cx_gemm!(C::Matrix{T}, A::Matrix{T}, B::Matrix{T}, sub::Bool) where {T
             end
         end
     elseif _2m_ok(T, _nbits(C)) && _allfinite(A) && _allfinite(B)
-        _bf_inside(() -> _auto_backend() === :ifma ? _ifma_call(_gemm_2m_ifma!, C, A, B, sub) : _gemm_2m!(C, A, B, sub))
+        _bf_inside(() -> _auto_backend() === :ifma ? _late(_gemm_2m_ifma!, C, A, B, sub) : _gemm_2m!(C, A, B, sub))
     else
         B2 = _cx_setall!((k, j) -> (@inbounds k <= K ? B[k, j] : j <= N ? -B[k-K, N+j] : B[k-K, j-N]), _tmp(T, 2K, 2N))
         _bf_inside(() -> _gemm!(C, A, B2; sub))
@@ -90,8 +90,8 @@ function gemm_ozaki!(C::AbstractMatrix{Complex{T}}, A::AbstractMatrix{Complex{T}
     K == K2 && size(C) == (M, N) || throw(DimensionMismatch("C $(size(C)) ≠ A $(size(A)) × B $(size(B))"))
     (M == 0 || N == 0 || K == 0) && return C
     _check_alias(C, A, B)
-    _cx_small!(C, A, B, sub) && return C
-    _with_tmp(() -> _cx_unparts!(C, _cx_gemm!(_cx_parts(C; own=true), _cx_parts(A), _cx_parts(B), sub)))
+    _late(_cx_small!, C, A, B, sub)::Bool && return C
+    _with_tmp(() -> _cx_unparts!(C, _late(_cx_gemm!, _cx_parts(C; own=true), _cx_parts(A), _cx_parts(B), sub)::Matrix{T}))
 end
 _gemm!(C::AbstractMatrix{Complex{T}}, A::AbstractMatrix{Complex{T}}, B::AbstractMatrix{Complex{T}}; sub::Bool=false) where {T<:_HPAnyReal} =
     gemm_ozaki!(C, A, B; sub)
@@ -104,19 +104,16 @@ _zeros_like(A::AbstractMatrix{Complex{BigFloat}}, m, n) =
 mul_ozaki(A::AbstractMatrix{Complex{T}}, B::AbstractMatrix{Complex{T}}) where {T<:_HPAnyReal} = gemm_ozaki!(_zeros_like(A, size(A, 1), size(B, 2)), A, B)
 
 function LinearAlgebra.mul!(C::StridedMatrix{Complex{T}}, A::_HPMat{Complex{T}}, B::_HPMat{Complex{T}}, α::Number, β::Number) where {T<:_HPAnyReal}
-    _MATMUL[] === :generic && return invoke(LinearAlgebra.mul!, Tuple{AbstractMatrix,AbstractVecOrMat,AbstractVecOrMat,Number,Number},
-                                            C, A, B, α, β)
-    M, K = size(A); K2, N = size(B)
-    K == K2 && size(C) == (M, N) || throw(DimensionMismatch(lazy"C $(size(C)) ≠ A $(size(A)) × B $(size(B))"))
-    !isempty(C) && (Base.mightalias(C, A) || Base.mightalias(C, B)) && throw(ArgumentError("output matrix must not be aliased with input matrix"))
+    _mul_generic!(C, A, B, α, β) && return C
+    M, N = size(C)
     z() = zero(Complex{T})                                    # BigFloat: new elements at the current precision
     if iszero(β); for i in eachindex(C); C[i] = z(); end
     elseif !isone(β) || T === BigFloat; C .= C .* β; end
     iszero(α) && return C
     if isone(α) || α == -1
-        gemm_ozaki!(C, A, B; sub=α == -1)
+        _late(gemm_ozaki!, C, A, B; sub=α == -1)
     else
-        P = [z() for _ in 1:M, _ in 1:N]; gemm_ozaki!(P, A, B); C .+= P .* α
+        P = [z() for _ in 1:M, _ in 1:N]; _late(gemm_ozaki!, P, A, B); C .+= P .* α
     end
     C
 end

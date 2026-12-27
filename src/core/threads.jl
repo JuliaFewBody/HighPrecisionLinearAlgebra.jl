@@ -34,8 +34,30 @@ _is_serial() = _SERIAL[] !== nothing
 _nthreads() = _is_serial() ? 1 : Threads.nthreads()
 
 """
+f(args...; kw...), found when the call is made and hidden from the compiler. A call that the compiler can resolve is compiled with everything
+behind it although it may never be made: the paths for other CPUs took most of the compile time of a product. For every way into
+1. a large function that is only one of several choices (the backends of the products and factorizations);
+2. functions whose types lead to `_mlo` and `_mhi`: LLVM stops with an error at an IFMA instruction the CPU does not have.
+"""
+_late(f, args...; kw...) = Base.inferencebarrier(f)(args...; kw...)
+
+"""
+A as a view with two ranges, if it is a matrix or a block of one (the same elements, not a copy). Otherwise the code behind would be compiled once
+for whole matrices, once for blocks of columns, once for blocks of rows, and so on.
+"""
+_block(A::AbstractMatrix) = A
+_block(A::Matrix) = view(A, 1:size(A, 1), 1:size(A, 2))
+_block(A::SubArray{T,2,Matrix{T},<:Tuple{AbstractUnitRange{Int},AbstractUnitRange{Int}}}) where {T} = view(parent(A), map(r -> UnitRange{Int}(r), parentindices(A))...)
+_block(A::Transpose{<:Real}) = transpose(_block(parent(A)))
+_block(A::Adjoint{<:Real}) = transpose(_block(parent(A)))
+
+"LinearAlgebra's own method of f, for the argument types Ts, where this package has one for its types."
+_generic(f, Ts, args...; kw...) = _late(_invoke, f, Ts, values(kw), args...)
+@generated _invoke(f, ::Type{Ts}, kw::NamedTuple, args...) where {Ts} = :(invoke(f, $Ts, args...; kw...))      # (Ts as a constant: else 0.7 ms for each call)
+
+"""
 `Threads.@spawn` inside `@sync`, which runs the expression at once inside `_serial`. The task itself is not returned. As in a task, the compiler does
-not look into the expression from outside (see `_ifma_call`).
+not look into the expression from outside (see `_late`).
 """
 macro _spawn(ex)
     f = gensym(:f)

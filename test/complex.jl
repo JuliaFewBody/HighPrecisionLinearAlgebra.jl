@@ -77,7 +77,7 @@ end
             HP.has_ifma() && for km in (60, 4096)                  # a small limit: the sums are reduced on the way
                 old = HP._IFMA_KMAX[]
                 try
-                    HP._IFMA_KMAX[] = km; HP._with_work(w -> fill!(w, NaN), 10^6); P = HP._ifma_call(HP._gemm_2m_ifma!, parts(C), parts(A), parts(B), sub)
+                    HP._IFMA_KMAX[] = km; HP._with_work(w -> fill!(w, NaN), 10^6); P = HP._late(HP._gemm_2m_ifma!, parts(C), parts(A), parts(B), sub)
                 finally
                     HP._IFMA_KMAX[] = old
                 end
@@ -86,7 +86,7 @@ end
         end
         A = fill(complex(prevfloat(one(T)), -prevfloat(one(T))), 9, 64); B = fill(complex(-prevfloat(one(T)), prevfloat(one(T))), 64, 9); C = zero(A[:, 1:9])
         P = HP._gemm_2m!(parts(C), parts(A), parts(B), false); @test good(complex.(P[:, 1:9], P[:, 10:end]), C, A, B, 1, 8)
-        HP.has_ifma() && (P = HP._ifma_call(HP._gemm_2m_ifma!, parts(C), parts(A), parts(B), false); @test good(complex.(P[:, 1:9], P[:, 10:end]), C, A, B, 1, 8))
+        HP.has_ifma() && (P = HP._late(HP._gemm_2m_ifma!, parts(C), parts(A), parts(B), false); @test good(complex.(P[:, 1:9], P[:, 10:end]), C, A, B, 1, 8))
         if T <: HP.WideFloat
             fixed(C, A, B) = (L = HP._lanes(C); ok = HP._lv_gemm_fixed!(L, HP._lanes(A), HP._lanes(B), 1:cld(size(C, 1), 8), 1:size(A, 2), 1:size(C, 2)); (ok, HP._unlanes!(copy(C), L)))
             ok, X = fixed(C, A, B); @test ok && good(X, C, A, B, -1, 4)

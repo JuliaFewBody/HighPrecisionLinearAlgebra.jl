@@ -53,20 +53,24 @@ function chol_lower_crt_left!(A::AbstractMatrix{T}; nb::Int=256, leaf::Int=16, o
     nb = max(1, min(nb, M))
     eL = Vector{Int}(undef, M)                    # row scales from the diagonal (rows ≤ done: unused)
     _diag_scales!(eL, A) || return false
-    ifma && _ifma_ok() && _wide_chol(A, bits, M, done) && return _ifma_call(_chol_left_wide_ifma!, A, eL, bits, nb, times)::Int == 0
+    ifma && _ifma_ok() && _wide_chol(A, bits, M, done) && return _late(_chol_left_wide_ifma!, A, eL, bits, nb, times)::Int == 0
     ifma && (bk = _LeftIfma(bits, 16cld(nb, 16), M))    # checks for IFMA before any work
     sme &= !ifma                                         # IFMA first, then SME, then dgemm
     sme && !has_sme() && throw(ArgumentError("SME residue products are not available (see has_sme)"))
     done > 0 && _left_rows!(A, done)
     if ifma
         try
-            return _with_blas_threads(() -> _chol_left_ifma!(A, eL, bk, 16cld(nb, 16); sw=_IFMA_SW[], done, times), 1)
+            return _with_blas_threads(() -> _late(_chol_left_ifma!, A, eL, bk, 16cld(nb, 16); sw=_IFMA_SW[], done, times), 1)
         finally
             _free!(bk)
         end
     end
-    sme && return _with_blas_threads(() -> _chol_left_sme!(A, eL, bits, nb; sw=_IFMA_SW[], done, times), 1)
-    _wide_chol(A, bits, M, done) && return _chol_left_wide!(A, eL, bits, nb; times) == 0
+    sme && return _with_blas_threads(() -> _late(_chol_left_sme!, A, eL, bits, nb; sw=_IFMA_SW[], done, times), 1)
+    _wide_chol(A, bits, M, done) && return _late(_chol_left_wide!, _block(A), eL, bits, nb; times)::Int == 0
+    _late(_chol_left_dgemm!, A, eL, bits, nb, done, times)::Bool
+end
+function _chol_left_dgemm!(A, eL, bits::Int, nb::Int, done::Int, times)
+    M = size(A, 1)
     nt = _nthreads(); sw = _IFMA_SW[]
     bk = _LeftDgemm(bits, nb, M; kres=max(nb, done))
     panels = [(k1, min(k1 + nb - 1, M)) for k1 in done+1:nb:M]

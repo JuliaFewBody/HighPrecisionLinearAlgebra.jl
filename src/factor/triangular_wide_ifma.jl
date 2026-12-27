@@ -12,7 +12,7 @@ const _WIDE_TRSM_ROOM = 12            # bits; the D digits have at least 51 more
 _wide_ifma_trsm(Y, L, n::Int) = _WIDE_TRSM[] && _auto_backend() === :ifma && 128 <= n <= _WIDE_TRSM_MAX && size(Y, 2) >= max(24, n ÷ 45) && _wide_size(_nbits(Y)) !== nothing
 
 "Y[r, :] ← L[r, r]⁻¹Y[r, :], r = k1:k2; false if not done, with Y unchanged."
-_trsm_wide_ifma!(Y::AbstractMatrix{WideFloat{D}}, L, k1::Int, k2::Int) where {D} = _trsm_wide_ifma!(view(Y, k1:k2, :), view(L, k1:k2, k1:k2), Val(_WIDE_SIZES[_wide_size(_nbits(Y))]))
+_trsm_wide_ifma!(Y::AbstractMatrix{WideFloat{D}}, L, k1::Int, k2::Int) where {D} = _trsm_wide_ifma!(view(Y, k1:k2, :), view(L, k1:k2, k1:k2), _wide_val(_nbits(Y)))
 function _trsm_wide_ifma!(Y, L, ::Val{H}) where {H}
     M, N = size(Y); T = eltype(Y); w = _wide_ifma(Val(H), M); nm = length(w.p); nb = _WIDE_TRSM_NB[]; nT = cld(M, 16)
     dinv = T[inv(L[i, i]) for i in 1:M]

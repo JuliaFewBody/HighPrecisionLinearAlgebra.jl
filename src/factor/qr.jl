@@ -144,8 +144,8 @@ panels. MultiFloat and BigFloat panels of at most `leaf` columns are factored co
 """
 function _geqrt3!(A::AbstractMatrix{E}, Tm::AbstractMatrix{E}, ws::Vector{E}=E[]; leaf::Int=0) where {E}
     m, n = size(A)
-    n <= _WIDE_QR_LEAF[] && _wide_qr(A) && return _geqr2_wide!(A, Tm)
-    n <= leaf && m >= n && (E <: MultiFloat || E === BigFloat) && return _geqr2_team!(A, Tm)
+    n <= _WIDE_QR_LEAF[] && _wide_qr(A) && return _late(_geqr2_wide!, A, _block(Tm))
+    n <= leaf && m >= n && (E <: MultiFloat || E === BigFloat) && return _late(_geqr2_team!, A, _block(Tm))
     if n == 1
         τ = _larfg!(view(A, :, 1))
         _setel!(Tm, 1, 1, τ)
@@ -420,8 +420,11 @@ function _apply_block_reflector!(C::AbstractMatrix{E}, P::AbstractMatrix{E}, Tm:
                                  W2::AbstractMatrix{E}=_zeros_like(C, size(P, 2), size(C, 2)),
                                  ws::Vector{E}=E[]) where {E}
     k = size(P, 2); n = size(C, 2)
-    (k == 0 || n == 0) && return C
-    z, o = _zero_one(P)
+    (k == 0 || n == 0) || _late(_apply_reflector!, _block(C), P, _block(Tm), trans, _block(W), _block(W2), ws)
+    C
+end
+function _apply_reflector!(C, P, Tm, trans::Bool, W, W2, ws)
+    n = size(C, 2); z, o = _zero_one(P)
     _fill_zero!(W); _gemm!(W, _qr_opA(_QrVc(P, z, o), ws, n), C)
     _fill_zero!(W2); _gemm!(W2, trans ? _triu_t(Tm) : _triu_copy(Tm), W)
     _gemm!(C, _qr_opA(_QrVr(P, z, o), ws, n), W2; sub=true)
@@ -515,7 +518,7 @@ function qr_ozaki!(A::AbstractMatrix{E}; nb::Int=0, method::Symbol=:auto, times=
     # `:left` makes its own residues (NaN, ±Inf, BigFloat exponents beyond ±2^40 would count as 0): such A is blocked
     if method === :left && m >= n && _qr_left_ok(A) && k > (nb > 0 ? nb : _QR_NB) && _allfinite(A)
         nbl = nb > 0 ? nb : _QR_NB
-        return _qr_left_sme!(A, _zeros_like(A, nbl, k); nb=nbl, times)
+        return _late(_qr_left_sme!, A, _zeros_like(A, nbl, k); nb=nbl, times)
     end
     nb = nb > 0 ? nb : _qr_nb(k)
     Tm = _zeros_like(A, min(nb, max(k, 1)), k)
@@ -681,6 +684,15 @@ function _qr_tround(Tw::AbstractMatrix{BigFloat}, P::AbstractMatrix{E}) where {E
     R
 end
 
+"T₁₂ = −T₁ (V₁ᵀ V₂) T₂ of the joined reflectors, from S = V₁ᵀ V₂ and the T₁, T₂ in Tb."
+function _qr_t12!(Tb::AbstractMatrix, S::AbstractMatrix)
+    h, k = size(S); w = h + k; Y = _zeros_like(Tb, h, k); T12 = view(Tb, 1:h, h+1:w)
+    _gemm!(Y, _triu_copy(view(Tb, 1:h, 1:h)), S)
+    _set_zero!(T12)
+    _gemm!(T12, Y, _triu_copy(view(Tb, h+1:w, h+1:w)); sub=true)
+    nothing
+end
+
 function _qr_tjoin!(Tb::AbstractMatrix{E}, S::AbstractMatrix{E}, Tm::AbstractMatrix{E}, k1::Int, nb::Int) where {E}
     w = size(Tb, 1)
     if w <= nb                                                # one panel: its T (BigFloat: elements shared, read only)
@@ -690,12 +702,7 @@ function _qr_tjoin!(Tb::AbstractMatrix{E}, S::AbstractMatrix{E}, Tm::AbstractMat
     h = nb * cld(cld(w, nb), 2)
     _qr_tjoin!(view(Tb, 1:h, 1:h), view(S, 1:h, 1:h), Tm, k1, nb)
     _qr_tjoin!(view(Tb, h+1:w, h+1:w), view(S, h+1:w, h+1:w), Tm, k1 + h, nb)
-    Y = _zeros_like(Tb, h, w - h)                             # T₁ (V₁ᵀ V₂)
-    _gemm!(Y, _triu_copy(view(Tb, 1:h, 1:h)), view(S, 1:h, h+1:w))
-    T12 = view(Tb, 1:h, h+1:w)
-    _set_zero!(T12)
-    _gemm!(T12, Y, _triu_copy(view(Tb, h+1:w, h+1:w)); sub=true)
-    nothing
+    _qr_t12!(Tb, view(S, 1:h, h+1:w))
 end
 
 # `_qr_tjoin!` with each block V₁ᵀ V₂ of S computed where it is read. V holds the columns of Tb from the row of its
@@ -712,12 +719,7 @@ function _qr_tjoin_v!(Tb::AbstractMatrix{E}, V::AbstractMatrix{E}, Tm::AbstractM
     _qr_tjoin_v!(view(Tb, h+1:w, h+1:w), view(V, h+1:mv, h+1:w), Tm, k1 + h, nb, z, o)
     S12 = _zeros_like(Tb, h, w - h)                           # V₁ᵀ V₂
     _gemm!(S12, _QrCols(view(V, h+1:mv, 1:h)), _QrVr(view(V, h+1:mv, h+1:w), z, o))
-    Y = _zeros_like(Tb, h, w - h)                             # T₁ (V₁ᵀ V₂)
-    _gemm!(Y, _triu_copy(view(Tb, 1:h, 1:h)), S12)
-    T12 = view(Tb, 1:h, h+1:w)
-    _set_zero!(T12)
-    _gemm!(T12, Y, _triu_copy(view(Tb, h+1:w, h+1:w)); sub=true)
-    nothing
+    _qr_t12!(Tb, S12)
 end
 
 """

@@ -60,7 +60,7 @@ _2m_ok(::Type{T}, bits::Int) where {T} = _CX_2M[] && _auto_backend() in (:blas, 
 const _CX_2M = Ref(true)
 
 "C = [Re, Im] (M × 2N) ± the complex product of A = [Re, Im] (M × 2K) and B = [Re, Im] (K × 2N)."
-_gemm_2m!(C::Matrix, A::Matrix, B::Matrix, sub::Bool) = _gemm_2m!(C, A, B, sub, Val(_WIDE_SIZES[_wide_size(_nbits(C))]))
+_gemm_2m!(C::Matrix, A::Matrix, B::Matrix, sub::Bool) = _gemm_2m!(C, A, B, sub, _wide_val(_nbits(C)))
 function _gemm_2m!(C::Matrix, A::Matrix, B::Matrix, sub::Bool, ::Val{D}) where {D}
     M = size(C, 1); N = size(C, 2) ÷ 2; K = size(B, 1); nt = _nthreads()
     c = _crt_2m(_nbits(C), K); nm = length(c.cp.p); head = 2 + ndigits(2K; base=2); w = _wide_crt(Val(D), c.cp, 1, head)
@@ -70,14 +70,12 @@ function _gemm_2m!(C::Matrix, A::Matrix, B::Matrix, sub::Bool, ::Val{D}) where {
         o = Ref(0); FA = _take!(work, o, Float64, 2K, Mp, nm); FB = _take!(work, o, Float64, 2K, wc, nm)
         G, H = (_take!(work, o, Float64, Mp, wc, nm) for _ in 1:2)
         _with_blas_threads(1) do
-            GC.@preserve A _row_scales!(eA, (i, k) -> _el(A, i, k), 1:M, 2K, 0)
-            _wide_gres!(FA, eA, _WideRows(A), M, 2K, w, bufs)
+            _wide_residues!(FA, eA, _Rows(A), M, 2K, 0, w, bufs)
             _2m_split!(FA, K, M, c)
             rbs = collect(Iterators.partition(1:Mp, 8cld(Mp, 8 * _gemm_split(2nm, nt, Mp))))
             for j0 in 0:wc:N-1
                 nc = min(wc, N - j0)
-                GC.@preserve B _row_scales!(eB, (j, k) -> k <= K ? _el(B, k, j0 + j) : _el(B, k - K, N + j0 + j), 1:nc, 2K, 0)
-                _wide_gres!(FB, eB, _Wide2MCols(B, j0, K, N), nc, 2K, w, bufs)
+                _wide_residues!(FB, eB, _Cols2M(B, j0, K, N), nc, 2K, 0, w, bufs)
                 _2m_split!(FB, K, nc, c)
                 @sync for m in 1:nm, rb in rbs, (X, ks) in ((G, 1:K), (H, K+1:2K))
                     @_spawn _residue_gemm!(view(X, rb, 1:nc, m), view(FA, ks, rb, m), view(FB, ks, 1:nc, m))
@@ -91,5 +89,5 @@ function _gemm_2m!(C::Matrix, A::Matrix, B::Matrix, sub::Bool, ::Val{D}) where {
     C
 end
 "Column j0 + i of [Re B; Im B], given B = [Re B, Im B]."
-struct _Wide2MCols{X}; A::X; j0::Int; K::Int; N::Int; end
-@inline _at(r::_Wide2MCols, i, k) = k <= r.K ? _el(r.A, k, r.j0 + i) : _el(r.A, k - r.K, r.N + r.j0 + i)
+struct _Cols2M{X}; A::X; j0::Int; K::Int; N::Int; end
+@inline _at(r::_Cols2M, i, k) = k <= r.K ? _el(r.A, k, r.j0 + i) : _el(r.A, k - r.K, r.N + r.j0 + i)

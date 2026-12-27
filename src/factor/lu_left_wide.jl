@@ -270,7 +270,7 @@ end
 LU of A (m × n, m ≥ n) with partial pivoting: true, with the factors in A and the pivots in ipiv, or false with A unchanged (zero pivot, or an element
 that grew beyond 2^6 times its column).
 """
-_lu_left_wide!(A, ipiv; nb::Int=_WIDE_LU_NB[], times=nothing) = _lu_left_wide!(A, ipiv, Val(_WIDE_SIZES[_wide_size(_nbits(A))]), nb, times)
+_lu_left_wide!(A, ipiv; nb::Int=_WIDE_LU_NB[], times=nothing) = _lu_left_wide!(A, ipiv, _wide_val(_nbits(A)), nb, times)
 function _lu_left_wide!(A, ipiv, w::_LuWide{D}, nb::Int, times) where {D}
     sw = _WIDE_LU_SW; m, n = w.m, w.n; bk = w.bk
     try
@@ -313,5 +313,5 @@ end
 # The pivots, with the factors of a WideFloat matrix in A (`_nt_lu!`, which has checked that A is finite); nothing: not taken here, A unchanged
 function _wide_lu_direct!(A::AbstractMatrix{<:WideFloat})
     m, n = size(A); ipiv = collect(1:n)
-    m >= n && !has_sme() && _wide_lu(A, n) && _lu_rows_close(A) && _lu_left_wide!(A, ipiv) ? ipiv : nothing
+    m >= n && !has_sme() && _wide_lu(A, n) && _lu_rows_close(A) && _late(_lu_left_wide!, _block(A), ipiv)::Bool ? ipiv : nothing
 end

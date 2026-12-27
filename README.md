@@ -167,13 +167,14 @@ comparison at other sizes, the method details and how to run the benchmarks: [`b
 ```shell
 git clone https://github.com/JuliaFewBody/HighPrecisionLinearAlgebra.jl.git
 cd HighPrecisionLinearAlgebra.jl
-julia --project=. --startup-file=no -e "using Pkg; Pkg.test()"
+julia --project=. --startup-file=no -e "using Pkg; Pkg.test()"                              # every test file in its own process
+julia --project=. --startup-file=no -e 'using Pkg; Pkg.test(test_args=["sparse", "linalg"])'  # the files with these words in their names
 ```
 
 ## Code layout
 
 The source is split into layers. Each file uses only names defined in itself or in files included before it
-(the include order in `src/HighPrecisionLinearAlgebra.jl`; checked by the test "source layers"), so any part can be read, replaced or tuned together with
+(the include order in `src/HighPrecisionLinearAlgebra.jl`; checked by `test/layers.jl`), so any part can be read, replaced or tuned together with
 the layers below it only.
 
 | Layer | Files | Contents |

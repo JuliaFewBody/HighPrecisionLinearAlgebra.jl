@@ -18,7 +18,7 @@ _free!(::_LuIfma) = nothing          # (its memory belongs to `_with_work`)
 function _lu_left_wide!(A, ipiv, vd::Val{D}, nb::Int, times) where {D}
     m, n = size(A); nb = _WIDE_LU_SW * cld(nb, _WIDE_LU_SW); K = max(n, 128); cp = _crt_params(_nbits(A), K); h = ndigits(K; base=2)
     52D >= cp.B + h + 2 || return false
-    has_ifma() && _WIDE_LU_IFMA[] && return _ifma_call(_lu_left_wide_ifma!, A, ipiv, vd, nb, h, times)::Bool
+    has_ifma() && _WIDE_LU_IFMA[] && return _late(_lu_left_wide_ifma!, A, ipiv, vd, nb, h, times)::Bool
     _lu_left_wide!(A, ipiv, _LuWide(h -> _LuDgemm(vd, cp, m, n, nb, h), A, vd, length(cp.p), h), nb, times)
 end
 

@@ -11,20 +11,19 @@ const _HPTri{T} = Union{UpperTriangular{T,<:StridedMatrix{T}},LowerTriangular{T,
                         UnitUpperTriangular{T,<:StridedMatrix{T}},UnitLowerTriangular{T,<:StridedMatrix{T}}}
 
 function LinearAlgebra.ldiv!(A::_HPTri{T}, B::StridedVecOrMat{T}) where {T<:_HPReal}
-    _MATMUL[] === :generic && return invoke(LinearAlgebra.ldiv!, Tuple{LinearAlgebra.UpperOrLowerTriangular,AbstractVecOrMat}, A, B)
+    _MATMUL[] === :generic && return (_generic(LinearAlgebra.ldiv!, Tuple{LinearAlgebra.UpperOrLowerTriangular,AbstractVecOrMat}, A, B); B)
     n = size(A, 1)
     size(B, 1) == n || throw(DimensionMismatch(lazy"A has size $(size(A)), B has $(size(B, 1)) rows"))
     !isempty(B) && Base.mightalias(B, parent(A)) && throw(ArgumentError("B must not be aliased with A"))
     _check_diag(A)
     T === BigFloat && _ldiv_fresh!(B)
     Bm = B isa AbstractVector ? reshape(B, :, 1) : B
-    _bf_inside(() -> _trsolve!(Bm, A))
+    _bf_inside(() -> _late(_trsolve!, Bm, A))
     B
 end
 
 function LinearAlgebra.ldiv!(C::StridedVecOrMat{T}, A::_HPTri{T}, B::StridedVecOrMat{T}) where {T<:_HPReal}
-    _MATMUL[] === :generic && return invoke(LinearAlgebra.ldiv!, Tuple{AbstractVecOrMat,LinearAlgebra.AbstractTriangular,AbstractVecOrMat},
-                                            C, A, B)
+    _MATMUL[] === :generic && return (_generic(LinearAlgebra.ldiv!, Tuple{AbstractVecOrMat,LinearAlgebra.AbstractTriangular,AbstractVecOrMat}, C, A, B); C)
     size(C) == size(B) || throw(DimensionMismatch(lazy"C has size $(size(C)), B has size $(size(B))"))
     C === B || copyto!(C, B)                     # BigFloat: shares B's elements until ldiv! replaces them
     ldiv!(A, C)
@@ -62,11 +61,11 @@ const _LA_LU_MIN = 16
 function LinearAlgebra.lu!(A::StridedMatrix{T}, ::LinearAlgebra.RowMaximum; check::Bool=true,
                            allowsingular::Bool=false) where {T<:_HPReal}
     if _MATMUL[] === :generic || min(size(A)...) < _LA_LU_MIN
-        return LinearAlgebra.generic_lufact!(A, LinearAlgebra.RowMaximum(); check, allowsingular)
+        return _late(LinearAlgebra.generic_lufact!, A, LinearAlgebra.RowMaximum(); check, allowsingular)::LinearAlgebra.LU{T,typeof(A),Vector{Int}}
     end
     check && LinearAlgebra.LAPACK.chkfinite(A)
     T === BigFloat && _ldiv_fresh!(A)
-    ipiv, info = _bf_inside(() -> lu_ozaki!(A))
+    ipiv, info = _bf_inside(() -> _late(lu_ozaki!, A)::Tuple{Vector{Int},Int})
     check && info > 0 && !allowsingular && throw(SingularException(info))
     LinearAlgebra.LU{T,typeof(A),typeof(ipiv)}(A, ipiv, info)
 end
@@ -82,10 +81,10 @@ LinearAlgebra.qr!(A::StridedMatrix{T}, p::LinearAlgebra.NoPivot) where {T<:_HPRe
 LinearAlgebra.qr!(A::StridedMatrix{T}, p::LinearAlgebra.ColumnNorm) where {T<:_HPReal} = _hp_qr!(A, p)
 function _hp_qr!(A::StridedMatrix{T}, ::LinearAlgebra.NoPivot) where {T}
     if _MATMUL[] === :generic || min(size(A)...) < _LA_LU_MIN
-        return LinearAlgebra.qrfactUnblocked!(A)
+        return _late(LinearAlgebra.qrfactUnblocked!, A)::LinearAlgebra.QR{T,typeof(A),Vector{T}}
     end
     T === BigFloat && _ldiv_fresh!(A)
-    Tm = _bf_inside(() -> qr_ozaki!(A))
+    Tm = _bf_inside(() -> _late(qr_ozaki!, A)::Matrix{T})
     k = min(size(A)...); nb = size(Tm, 1)
     τ = Vector{T}(undef, k)
     @inbounds for j in 1:k
@@ -107,30 +106,30 @@ end
 # `_LA_LU_MIN` rows or columns, the generic loop stays.
 const _QRCP_TRUST = 1000.0
 function _hp_qr!(A::StridedMatrix{T}, ::LinearAlgebra.ColumnNorm) where {T}
-    m, n = size(A); k = min(m, n)
-    (_MATMUL[] === :generic || k < _LA_LU_MIN) && return LinearAlgebra.qrfactPivotedUnblocked!(A)
+    m, n = size(A); k = min(m, n); unblocked(X) = _late(LinearAlgebra.qrfactPivotedUnblocked!, X)::LinearAlgebra.QRPivoted{T,typeof(X),Vector{T},Vector{Int}}
+    (_MATMUL[] === :generic || k < _LA_LU_MIN) && return unblocked(A)
     A64 = Float64.(A)
-    all(isfinite, A64) || return LinearAlgebra.qrfactPivotedUnblocked!(A)     # beyond the exponents of Float64
+    all(isfinite, A64) || return unblocked(A)     # beyond the exponents of Float64
     R64, _, jp = LinearAlgebra.LAPACK.geqp3!(A64)
     tol = _QRCP_TRUST * max(m, n) * eps(Float64) * abs(R64[1, 1])
     r = 0
     while r < k && abs(R64[r + 1, r + 1]) > tol
         r += 1
     end
-    r < _LA_LU_MIN && return LinearAlgebra.qrfactPivotedUnblocked!(A)
+    r < _LA_LU_MIN && return unblocked(A)
     T === BigFloat && _ldiv_fresh!(A)
     p = Vector{Int}(jp)
     A1 = A[:, p[1:r]]                                   # (BigFloat: the same objects, each once)
-    Tm = _bf_inside(() -> qr_ozaki!(A1)); nb = size(Tm, 1)
+    Tm = _bf_inside(() -> _late(qr_ozaki!, A1)::Matrix{T}); nb = size(Tm, 1)
     τ = Vector{T}(undef, k)
     @inbounds for j in 1:r
         τ[j] = Tm[(j - 1) % nb + 1, j]
     end
     if r < n
         A2 = A[:, p[r+1:n]]
-        _bf_inside(() -> qr_mulQ!(A2, A1, Tm; trans=true))
+        _bf_inside(() -> _late(qr_mulQ!, A2, A1, Tm; trans=true))
         if r < k                                        # the columns Float64 cannot order: the generic pivoted loop
-            G = LinearAlgebra.qrfactPivotedUnblocked!(view(A2, r+1:m, :))
+            G = unblocked(view(A2, r+1:m, :))
             q = Vector{Int}(G.jpvt)
             A2[1:r, :] = A2[1:r, q]
             p[r+1:n] = p[r+1:n][q]
@@ -152,7 +151,7 @@ end
 function LinearAlgebra.ldiv!(F::LinearAlgebra.QR{T,<:StridedMatrix{T}}, B::AbstractMatrix{T}) where {T<:_HPReal}
     m, n = size(F)
     if m >= n || _MATMUL[] === :generic || m < _LA_LU_MIN || size(B, 1) < n || !(B isa StridedMatrix)
-        return invoke(LinearAlgebra.ldiv!, Tuple{LinearAlgebra.QR{T},AbstractMatrix{T}}, F, B)
+        return (_generic(LinearAlgebra.ldiv!, Tuple{LinearAlgebra.QR{T},AbstractMatrix{T}}, F, B); B)
     end
     nB = size(B, 2)
     lmul!(adjoint(F.Q), view(B, 1:m, :))                  # c = Qᵀ b (BigFloat: B's objects are made new here)
@@ -212,13 +211,13 @@ function LinearAlgebra.cholesky!(A::_HPSymH{T}, ::LinearAlgebra.NoPivot=LinearAl
                                  check::Bool=true) where {T<:_HPReal}
     P = parent(A); n = LinearAlgebra.checksquare(P)
     if _MATMUL[] === :generic || n < _LA_LU_MIN
-        return invoke(LinearAlgebra.cholesky!, Tuple{_LA_SYMH,LinearAlgebra.NoPivot}, A,
-                      LinearAlgebra.NoPivot(); check)
+        return _generic(LinearAlgebra.cholesky!, Tuple{_LA_SYMH,LinearAlgebra.NoPivot}, A, LinearAlgebra.NoPivot(); check)::LinearAlgebra.Cholesky{T,typeof(P)}
     end
     up = A.uplo == 'U'
     T === BigFloat && _fresh_tri!(P, !up)                    # (the other triangle may be undefined: `cholesky` copies one)
     up && _copy_tri!(P, true)                                 # the upper triangle into the lower one
-    ok = _bf_inside(() -> n <= _LA_CHOL_SMALL ? chol_lower!(P) : n < _chol_left_from() && !_wide_default(P) ? chol_lower_ozaki!(P) : chol_lower_crt_left!(P))
+    chol = n <= _LA_CHOL_SMALL ? chol_lower! : n < _chol_left_from() && !_wide_default(P) ? chol_lower_ozaki! : chol_lower_crt_left!
+    ok = _bf_inside(() -> _late(chol, P)::Bool)
     info = ok ? 0 : _chol_info(P)
     up && _copy_tri!(P, false)                                # Lᵀ into the upper triangle
     check && LinearAlgebra.checkpositivedefinite(info)
@@ -263,13 +262,12 @@ end
 const _HPPackedQ{T} = LinearAlgebra.QRPackedQ{T,<:StridedMatrix{T}}
 
 function LinearAlgebra.lmul!(Q::_HPPackedQ{T}, B::StridedVecOrMat{T}) where {T<:Union{_HPReal,WideFloat}}
-    _MATMUL[] === :generic && return invoke(LinearAlgebra.lmul!, Tuple{LinearAlgebra.QRPackedQ,AbstractVecOrMat}, Q, B)
+    _MATMUL[] === :generic && return (_generic(LinearAlgebra.lmul!, Tuple{LinearAlgebra.QRPackedQ,AbstractVecOrMat}, Q, B); B)
     _qr_reflect!(B, Q.factors, Q.τ, false)
 end
 
 function LinearAlgebra.lmul!(aQ::LinearAlgebra.AdjointQ{T,<:_HPPackedQ{T}}, B::StridedVecOrMat{T}) where {T<:Union{_HPReal,WideFloat}}
-    _MATMUL[] === :generic && return invoke(LinearAlgebra.lmul!,
-                                            Tuple{LinearAlgebra.AdjointQ{<:Any,<:LinearAlgebra.QRPackedQ},AbstractVecOrMat}, aQ, B)
+    _MATMUL[] === :generic && return (_generic(LinearAlgebra.lmul!, Tuple{LinearAlgebra.AdjointQ{<:Any,<:LinearAlgebra.QRPackedQ},AbstractVecOrMat}, aQ, B); B)
     _qr_reflect!(B, aQ.Q.factors, aQ.Q.τ, true)
 end
 
@@ -309,12 +307,7 @@ function _qr_tfill!(Tb::AbstractMatrix{T}, S::AbstractMatrix{T}, τ::AbstractVec
     h = w ÷ 2
     _qr_tfill!(view(Tb, 1:h, 1:h), view(S, 1:h, 1:h), τ, off)
     _qr_tfill!(view(Tb, h+1:w, h+1:w), view(S, h+1:w, h+1:w), τ, off + h)
-    Y = _zeros_like(Tb, h, w - h)                           # T1 (V1ᵀ V2)
-    _gemm!(Y, _triu_copy(view(Tb, 1:h, 1:h)), view(S, 1:h, h+1:w))
-    T12 = view(Tb, 1:h, h+1:w)
-    _set_zero!(T12)
-    _gemm!(T12, Y, _triu_copy(view(Tb, h+1:w, h+1:w)); sub=true)
-    nothing
+    _qr_t12!(Tb, view(S, 1:h, h+1:w))
 end
 
 "B ← H_k⋯H_1 B (adj) or H_1⋯H_k B, H_j = I − τ_j v_j v_jᵀ with v_j below the diagonal of F (v_j[j] = 1)."
@@ -326,13 +319,15 @@ function _qr_reflect!(B::StridedVecOrMat{T}, F::AbstractMatrix{T}, τ::AbstractV
     k = min(m, n); ks = adj ? (1:k) : (k:-1:1)
     nc = size(Bm, 2)
     if nc >= (_QR_BLOCK_COLS[] > 0 ? _QR_BLOCK_COLS[] : _qr_block_cols(T)) && k >= 2   # block reflectors (T from τ)
-        _bf_inside(() -> qr_mulQ!(Bm, F, _qr_t_from_tau(F, τ, _qr_nb(k)); trans=adj))
+        _bf_inside(() -> _late(_qr_reflect_blocks!, Bm, F, τ, adj))
         return B
     end
     f = cols -> _qr_reflect_cols!(Bm, F, τ, ks, cols)
     _nthreads() == 1 || nc == 1 || m * k * nc < _MIN_WORK ? f(1:nc) : _foreach_chunk(f, 1:nc)
     B
 end
+
+_qr_reflect_blocks!(B, F, τ, adj::Bool) = qr_mulQ!(B, F, _qr_t_from_tau(F, τ, _qr_nb(min(size(F)...))); trans=adj)
 
 function _qr_reflect_cols!(B::AbstractMatrix{T}, F, τ, ks, cols) where {T}
     m = size(F, 1)
