@@ -105,5 +105,3 @@ function _refine_solution!(x::AbstractVector{T}, r::AbstractVector{T}, residual!
     end
     false
 end
-_to_double(x::Real) = Float64(x)
-_to_double(x::Complex) = complex(Float64(real(x)), Float64(imag(x)))

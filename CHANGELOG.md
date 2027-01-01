@@ -1,5 +1,10 @@
 # Changes
 
+## Unreleased
+
+**New**
+- `solve_refine(A, B)` solves dense systems with an LU factorization in `Float64` and residuals in full precision; matrices too ill-conditioned for `Float64` are factored with `lu_ozaki!` instead.
+
 ## 0.1.7
 
 **Wrong results corrected**

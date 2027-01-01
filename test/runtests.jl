@@ -8,7 +8,7 @@ const FILES = [                      # the longest ones first
     "linalg_eigen.jl", "scaled_values.jl", "triangular_forms.jl", "eigen_cluster.jl", "factor_review.jl", "wide_products.jl", "parallel_wide.jl", "threads_paths.jl", "complex.jl", "linalg_qr.jl",
     "linalg_structured.jl", "products.jl", "linalg_lu.jl", "complex_factor.jl", "qr_left.jl", "batch.jl", "linalg_chol.jl", "refine.jl", "cholesky.jl",
     "numbertypes.jl", "linalg_mul.jl", "linalg_eigen_general.jl", "cholesky_wide.jl", "sparse.jl", "linalg_eigen_gen.jl", "lu_left.jl", "storage.jl",
-    "cholesky_left_sme.jl", "linalg_qrcp.jl", "gemm_review.jl", "int8.jl", "wide_packed.jl", "bigfloat_entry.jl", "gemm_memory.jl", "ifma_reach.jl", "layers.jl"]
+    "cholesky_left_sme.jl", "linalg_qrcp.jl", "gemm_review.jl", "int8.jl", "wide_packed.jl", "bigfloat_entry.jl", "gemm_memory.jl", "ifma_reach.jl", "solve_refine.jl", "layers.jl"]
 sort(setdiff(filter(endswith(".jl"), readdir(@__DIR__)), ["runtests.jl", "setup.jl"])) == sort(FILES) || error("the list FILES does not match the folder")
 
 function run_file(f)

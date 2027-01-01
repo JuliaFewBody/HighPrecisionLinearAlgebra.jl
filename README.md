@@ -27,7 +27,7 @@ Parallel dense linear algebra in extended precision (`BigFloat`, `Float64x2`/`Fl
 |---|---|
 | Matrix products | `gemm_ozaki!`, `mul_ozaki`, `gemm_mt!` |
 | Cholesky | `chol_lower_ozaki!`, `chol_lower_crt_left!`, `chol_lower_ozaki_ooc!`, `chol_lower!`, `chol_lower_persist!` |
-| LU, QR and inverse | `lu_ozaki!`, `lu_solve!`, `qr_ozaki!`, `qr_mulQ!`, `qr_Q`, `inv_ozaki` |
+| LU, QR and inverse | `lu_ozaki!`, `lu_solve!`, `solve_refine`, `qr_ozaki!`, `qr_mulQ!`, `qr_Q`, `inv_ozaki` |
 | Triangular solves | `llt_solve!`, `lt_solve!`, `ltri_solve!`, `trsm_lower_ozaki!`, `trsm_lower_unit!`, `trsm_upper!` |
 | Eigenvalues | `eigen_refine` (A x = λ x and A x = λ B x), `lowest_eig_si` (lowest eigenpair of H x = E S x), `eigen_mt`, `eigen_proj` |
 | Singular values | `svd_refine` |
